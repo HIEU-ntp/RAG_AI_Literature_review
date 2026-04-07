@@ -1,0 +1,94 @@
+from datetime import datetime
+
+from pydantic import BaseModel, EmailStr, Field
+
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    full_name: str = Field(min_length=2, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class TopicCreateRequest(BaseModel):
+    title: str = Field(min_length=3, max_length=255)
+    description: str = Field(min_length=5)
+
+
+class TopicResponse(BaseModel):
+    id: int
+    title: str
+    description: str
+
+
+class SearchRequest(BaseModel):
+    topic_id: int
+    query: str = Field(min_length=5)
+    top_k: int = Field(default=10, ge=1, le=50)
+
+
+class PaperResult(BaseModel):
+    provider: str
+    provider_id: str
+    title: str
+    abstract: str
+    year: str
+    authors: str
+    url: str
+    venue: str
+    relevance_score: float
+    relevance_summary: str
+    citation_bibtex: str
+
+
+class SearchResponse(BaseModel):
+    query: str
+    results: list[PaperResult]
+
+
+class SaveReadingRequest(BaseModel):
+    topic_id: int
+    provider: str
+    provider_id: str
+    title: str
+    abstract: str = ""
+    year: str = ""
+    authors: str = ""
+    url: str = ""
+    venue: str = ""
+    relevance_score: float = 0.0
+    relevance_summary: str = ""
+    citation_bibtex: str = ""
+
+
+class AnnotationRequest(BaseModel):
+    note: str = Field(min_length=1)
+
+
+class AnnotationResponse(BaseModel):
+    id: int
+    note: str
+    created_at: datetime
+
+
+class ReadingItemResponse(BaseModel):
+    id: int
+    topic_id: int
+    relevance_score: float
+    relevance_summary: str
+    title: str
+    authors: str
+    year: str
+    venue: str
+    url: str
+    citation_bibtex: str
+    annotations: list[AnnotationResponse]

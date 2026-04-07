@@ -51,6 +51,69 @@ pip install -r requirements.txt
 python -m src.agent
 ```
 
+## Research Topic Recommendation Website (RAG)
+
+This repository now also includes a full multi-user web system for research topic recommendation with RAG:
+
+- Semantic search from natural-language problem descriptions
+- Retrieval from school library catalog API + Semantic Scholar + arXiv
+- Relevance summaries for each candidate paper
+- Per-user research topics and search history
+- Reading list manager with save, annotations, and citation export
+
+### Stack
+
+- Backend API: FastAPI
+- Frontend: Streamlit
+- Vector DB: Qdrant
+- Relational DB: PostgreSQL (or local SQLite for quick start)
+- Embeddings + relevance summaries: OpenAI API
+
+### Environment
+
+Copy `.env.example` to `.env` and update values.
+
+Important variables:
+
+- `OPENAI_API_KEY`
+- `DATABASE_URL`
+- `QDRANT_URL`
+- `SEMANTIC_SCHOLAR_API_KEY` (optional)
+- `LIBRARY_CATALOG_API_URL` (optional)
+
+### Run backend
+
+```bash
+uvicorn research_rag.api:app --app-dir src --reload --port 8000
+```
+
+### Run frontend
+
+In another terminal:
+
+```bash
+streamlit run src/research_rag/ui/streamlit_app.py
+```
+
+Open Streamlit in browser, create an account, then create topics and run semantic search.
+
+### Deploy on Railway
+
+This repo includes `railway.json` for backend deployment.
+
+Backend start command on Railway:
+
+```bash
+uvicorn research_rag.api:app --app-dir src --host 0.0.0.0 --port $PORT
+```
+
+Set these Railway variables:
+
+- `OPENAI_API_KEY`
+- `DATABASE_URL` (Railway PostgreSQL URL)
+- `APP_SECRET`
+- `QDRANT_URL` and `QDRANT_API_KEY` (if using Qdrant Cloud)
+
 ## Weekly Journal
 
 Update **[JOURNAL.md](./JOURNAL.md)** at the end of every week to document your product-building journey:

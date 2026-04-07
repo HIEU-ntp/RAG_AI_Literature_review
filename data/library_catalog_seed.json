@@ -1,0 +1,47 @@
+[
+  {
+    "id": "lib-001",
+    "title": "A Survey on Recommender Systems for Education",
+    "abstract": "This survey reviews recommendation techniques for e-learning, course sequencing, and personalized tutoring.",
+    "year": "2023",
+    "authors": "Nguyen A, Tran B",
+    "url": "https://example.edu/papers/lib-001",
+    "venue": "University Research Catalog"
+  },
+  {
+    "id": "lib-002",
+    "title": "Semantic Search with Dense Retrieval in Academic Libraries",
+    "abstract": "Dense embedding retrieval improves recall for natural language queries over digital library metadata.",
+    "year": "2022",
+    "authors": "Pham C, Le D",
+    "url": "https://example.edu/papers/lib-002",
+    "venue": "University Research Catalog"
+  },
+  {
+    "id": "lib-003",
+    "title": "RAG Architectures for Research Assistants",
+    "abstract": "The paper presents retrieval augmented generation workflows for citation grounded academic assistants.",
+    "year": "2024",
+    "authors": "Hoang E, Vo F",
+    "url": "https://example.edu/papers/lib-003",
+    "venue": "University Research Catalog"
+  },
+  {
+    "id": "lib-004",
+    "title": "Evaluation of Paper Relevance Summarization with LLMs",
+    "abstract": "This work evaluates automatic relevance explanations between user topics and candidate papers.",
+    "year": "2024",
+    "authors": "Do G, Bui H",
+    "url": "https://example.edu/papers/lib-004",
+    "venue": "University Research Catalog"
+  },
+  {
+    "id": "lib-005",
+    "title": "Managing Reading Lists and Citation Workflows for Students",
+    "abstract": "A practical system for reading list curation, annotation, and bibliography export in higher education.",
+    "year": "2021",
+    "authors": "Luu I, Dang K",
+    "url": "https://example.edu/papers/lib-005",
+    "venue": "University Research Catalog"
+  }
+]

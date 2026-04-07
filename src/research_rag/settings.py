@@ -1,0 +1,44 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        extra="ignore",
+    )
+
+    app_name: str = "Research RAG"
+    app_secret: str = "please-change-this-dev-secret-to-a-long-random-value"
+    jwt_exp_minutes: int = 60 * 24
+
+    database_url: str = "sqlite:///./research_rag.db"
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str = ""
+    qdrant_collection: str = "papers"
+
+    openai_api_key: str = ""
+    openai_chat_model: str = "gpt-4o-mini"
+    openai_embedding_model: str = "text-embedding-3-small"
+
+    semantic_scholar_api_key: str = ""
+    semantic_scholar_url: str = "https://api.semanticscholar.org/graph/v1"
+    arxiv_url: str = "https://export.arxiv.org/api/query"
+    library_catalog_api_url: str = ""
+    enable_semantic_scholar: bool = True
+    enable_arxiv: bool = True
+    enable_library_catalog: bool = True
+    use_local_seed_catalog: bool = True
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()
