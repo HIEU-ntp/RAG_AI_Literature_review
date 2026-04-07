@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import bookLogo from "./assets/logo.png";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
 
@@ -290,7 +291,9 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div>
-          <h2>Research Console</h2>
+          <h2 className="brand-logo" aria-label="Research logo" title="Research">
+            <img src={bookLogo} alt="Research book logo" />
+          </h2>
           <p>{me.full_name}</p>
           <span className="pill">{me.is_admin ? "Admin" : "User"}</span>
         </div>

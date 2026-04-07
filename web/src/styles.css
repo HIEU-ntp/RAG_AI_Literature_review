@@ -149,6 +149,16 @@ button.danger {
   align-content: start;
 }
 
+.sidebar section {
+  display: grid;
+  gap: 10px;
+}
+
+.sidebar input,
+.sidebar textarea {
+  width: 100%;
+}
+
 .pill {
   display: inline-block;
   margin-top: 8px;
@@ -157,6 +167,29 @@ button.danger {
   font-size: 12px;
   background: #e2eeff;
   color: var(--brand-strong);
+}
+
+.brand-logo {
+  width: auto;
+  height: auto;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+.brand-logo svg {
+  width: 26px;
+  height: 26px;
+  fill: var(--brand-strong);
+}
+
+.brand-logo img {
+  width: 240px;
+  height: 240px;
+  display: block;
 }
 
 .topic-list {
@@ -170,8 +203,9 @@ button.danger {
 }
 
 .topic.active {
-  border-color: var(--brand);
-  color: var(--brand);
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(145deg, var(--brand) 0%, var(--brand-strong) 100%);
 }
 
 .main-content {
