@@ -34,6 +34,42 @@ Ghi lại hành trình xây dựng sản phẩm mỗi tuần — những gì đ�
 
 ---
 
+## Tuần 2 — 07/04/2026
+
+### Đã làm
+- Hoàn thiện MVP v0.1 cho hệ thống gợi ý đề tài nghiên cứu bằng RAG.
+- Xây dựng backend FastAPI đa người dùng: đăng ký/đăng nhập, tạo topic, tìm kiếm paper, reading list, annotation, export citation.
+- Tích hợp nguồn dữ liệu Semantic Scholar, arXiv và library catalog, đồng thời thêm fallback seed data để test local.
+- Thiết kế cơ chế cá nhân hoá tìm kiếm theo hành vi user: lưu search/save/annotation/export, tạo user profile và rerank kết quả.
+- Thêm trang quản trị user cho admin: xem danh sách user, cập nhật quyền, kích hoạt/vô hiệu hoá và xoá user.
+- Fix các lỗi vận hành quan trọng: `.env` path resolution, arXiv URL HTTP→HTTPS, Streamlit secrets, reset DB và xử lý login/401/500.
+- Push code lên branch `feature/initial-setup` để chuẩn bị review và làm PR.
+
+### Khó nhất tuần này
+- Dữ liệu local ban đầu bị lệch schema do backend mở nhầm file SQLite theo cwd, gây lỗi `no such column: users.is_admin`.
+- Semantic Scholar free tier bị rate limit, arXiv ban đầu dùng HTTP nên bị redirect 301.
+- Khi thêm admin page, cần xử lý nhiều ràng buộc an toàn như không xoá admin cuối cùng, không tự xoá tài khoản đang đăng nhập.
+
+### AI tool đã dùng
+| Tool | Dùng để làm gì | Kết quả |
+|---|---|---|
+| GitHub Copilot | Thiết kế kiến trúc RAG, viết và sửa backend/frontend, debug lỗi database và auth | Rút ngắn thời gian dựng MVP và fix lỗi vận hành |
+
+### Học được
+- Với MVP đa người dùng, nên giữ luồng core đơn giản và ổn định trước, rồi mới thêm cá nhân hoá và admin controls.
+- Dữ liệu hành vi user có thể dùng hiệu quả cho personal ranking mà không cần chuyển sang full agent.
+- Các lỗi vận hành nhỏ như path `.env`, redirect URL hay cwd của SQLite có thể làm hỏng toàn bộ trải nghiệm đăng nhập/tìm kiếm.
+
+### Nếu làm lại, sẽ làm khác
+- Thiết kế migration DB sớm hơn thay vì để SQLite tự tạo schema rồi vá dần.
+- Tách phần admin và personalisation thành module riêng ngay từ đầu để dễ kiểm thử hơn.
+- Chuẩn hoá logging/debug sớm để bắt lỗi 500 nhanh hơn.
+
+### Kế hoạch tuần tới
+- Hoàn thiện UI/UX cho admin page và thêm xác nhận khi xoá user.
+- Tinh chỉnh personalization ranking để ưu tiên paper user đã save và annotate.
+- Chuẩn bị tài liệu demo + sơ đồ kiến trúc để báo cáo với lead/instructor.
+
 ## Ví dụ
 
 ### Tuần 1 — 31/03/2026
