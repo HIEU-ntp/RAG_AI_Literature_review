@@ -12,6 +12,8 @@ build/
 .pytest_cache/
 .mypy_cache/
 *.db
+node_modules/
+web/dist/
 
 # OS
 .DS_Store

@@ -64,7 +64,7 @@ This repository now also includes a full multi-user web system for research topi
 ### Stack
 
 - Backend API: FastAPI
-- Frontend: Streamlit
+- Frontend: React.js (Vite)
 - Vector DB: Qdrant
 - Relational DB: PostgreSQL (or local SQLite for quick start)
 - Embeddings + relevance summaries: OpenAI API
@@ -92,10 +92,19 @@ uvicorn research_rag.api:app --app-dir src --reload --port 8000
 In another terminal:
 
 ```bash
-streamlit run src/research_rag/ui/streamlit_app.py
+cd web
+npm install
+npm run dev
 ```
 
-Open Streamlit in browser, create an account, then create topics and run semantic search.
+Open React app in browser at `http://localhost:5173`, create an account, then create topics and run semantic search.
+
+Optional: set custom API URL for frontend
+
+```bash
+cd web
+echo "VITE_API_BASE=http://localhost:8000" > .env.local
+```
 
 ### Deploy on Railway
 
