@@ -13,9 +13,13 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     full_name: Mapped[str] = mapped_column(String(255))
     password_hash: Mapped[str] = mapped_column(String(255))
+    is_admin: Mapped[bool] = mapped_column(default=False, index=True)
+    is_active: Mapped[bool] = mapped_column(default=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     topics: Mapped[list["ResearchTopic"]] = relationship(back_populates="user")
+    events: Mapped[list["UserEvent"]] = relationship(back_populates="user")
+    profile: Mapped["UserProfile | None"] = relationship(back_populates="user")
 
 
 class ResearchTopic(Base):
@@ -76,6 +80,34 @@ class ReadingListItem(Base):
     topic: Mapped[ResearchTopic] = relationship(back_populates="reading_items")
     paper: Mapped[Paper] = relationship()
     annotations: Mapped[list["Annotation"]] = relationship(back_populates="item")
+
+
+class UserEvent(Base):
+    __tablename__ = "user_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int | None] = mapped_column(ForeignKey("research_topics.id"), index=True, nullable=True)
+    provider: Mapped[str] = mapped_column(String(64), default="")
+    provider_id: Mapped[str] = mapped_column(String(255), default="")
+    event_type: Mapped[str] = mapped_column(String(64), index=True)
+    weight: Mapped[float] = mapped_column(Float, default=0.0)
+    query: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+    user: Mapped[User] = relationship(back_populates="events")
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profiles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, index=True)
+    keyword_profile_json: Mapped[str] = mapped_column(Text, default="{}")
+    embedding_profile_json: Mapped[str] = mapped_column(Text, default="[]")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user: Mapped[User] = relationship(back_populates="profile")
 
 
 class Annotation(Base):

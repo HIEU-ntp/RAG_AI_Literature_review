@@ -5,6 +5,7 @@ from collections import defaultdict
 from ..clients.openai_client import embed_text, summarize_relevance
 from ..clients.qdrant_client import ensure_collection, search_similar, upsert_paper_vector
 from ..clients.sources import search_arxiv, search_library_catalog, search_semantic_scholar
+from .personalization import personalize_ranked_results
 from ..settings import settings
 
 
@@ -66,7 +67,12 @@ def index_candidates(papers: list[dict]) -> None:
             continue
 
 
-def rag_search(query: str, topic_description: str, top_k: int) -> list[dict]:
+def rag_search(
+    query: str,
+    topic_description: str,
+    top_k: int,
+    user_profile: dict | None = None,
+) -> list[dict]:
     candidates = retrieve_candidates(query, top_k=top_k)
     index_candidates(candidates)
 
@@ -96,6 +102,9 @@ def rag_search(query: str, topic_description: str, top_k: int) -> list[dict]:
             item["relevance_score"] = float(
                 token_scores[(item["provider"], item["provider_id"])]
             )
+
+    if user_profile:
+        ranked = personalize_ranked_results(ranked, user_profile)
 
     for item in ranked:
         item["relevance_summary"] = summarize_relevance(

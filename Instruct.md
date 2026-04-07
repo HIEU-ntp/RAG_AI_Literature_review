@@ -192,6 +192,67 @@ Giai phap tam thoi:
    - pkill -f "uvicorn.*8000" || true
    - pkill -f "streamlit.*8501" || true
 
+## Giai doan 11: Ca nhan hoa tim kiem tu hanh vi nguoi dung
+Muc tieu:
+- De AI hoc tu khoa va paper nguoi dung da luu de toi uu xep hang cho cac lan tim kiem sau.
+
+### 11.1 Thay doi du lieu (database)
+Da them 2 bang moi:
+1. user_events
+   - Luu cac su kien hanh vi: search, save, annotation, export
+   - Truong chinh: user_id, topic_id, provider, provider_id, event_type, weight, query, created_at
+2. user_profiles
+   - Luu ho so so thich theo user
+   - Truong chinh: keyword_profile_json, embedding_profile_json, updated_at
+
+### 11.2 Thiet ke hoc tu hanh vi
+Da tao file moi: src/research_rag/services/personalization.py
+
+Thanh phan chinh:
+1. log_user_event(...)
+   - Ghi nhan su kien theo trong so:
+     - search = 1.0
+     - save = 3.0
+     - annotation = 4.0
+     - export = 2.0
+2. rebuild_user_profile(...)
+   - Tong hop query lich su + papers da luu
+   - Tao keyword profile (top keyword co trong so)
+   - Tao embedding profile bang weighted average embedding paper
+3. personalize_ranked_results(...)
+   - Re-rank ket qua retrieval theo cong thuc hybrid:
+     final_score = 0.65 * base_score + 0.20 * embedding_similarity + 0.15 * keyword_score
+
+### 11.3 Tich hop vao API hien tai
+Da sua src/research_rag/api.py:
+1. /search
+   - Ghi event "search"
+   - Rebuild profile
+   - Load profile va dua vao rag_search(...) de re-rank ca nhan hoa
+2. /reading-list/save
+   - Ghi event "save"
+   - Rebuild profile sau khi save
+3. /reading-list/{item_id}/annotations
+   - Ghi event "annotation"
+   - Rebuild profile sau khi note
+4. /reading-list/export
+   - Ghi event "export"
+
+### 11.4 Tich hop vao retrieval pipeline
+Da sua src/research_rag/services/retrieval.py:
+1. Mo rong ham rag_search(...) nhan user_profile (optional)
+2. Neu co profile thi goi personalize_ranked_results(...) truoc buoc summarize
+
+### 11.5 Ly do chon thiet ke nay
+1. On dinh:
+   - Van giu retrieval pipeline hien tai lam xương song, khong doi sang full autonomous agent.
+2. Ca nhan hoa theo user:
+   - Moi user co profile rieng, khong tron du lieu giua tai khoan.
+3. Mo rong duoc:
+   - Sau nay co the thay scoring heuristic bang learning-to-rank model ma khong can doi API contract.
+4. Co fallback:
+   - Neu embedding loi, he thong van co base ranking + keyword signal.
+
 ## Tong ket
 He thong da duoc xay dung va kiem tra theo trinh tu:
 1. Fix code base cu de chay on dinh
@@ -203,16 +264,18 @@ He thong da duoc xay dung va kiem tra theo trinh tu:
 7. Fix loi streamlit secrets
 8. Fix .env path resolution (luon load tu root du an)
 9. Fix arXiv URL (HTTP -> HTTPS) de tranh 301 redirect error
-10. Disable Semantic Scholar vi 429 rate limit (can API key de activate)
+10. Cap nhat Semantic Scholar API key va bat lai source tim kiem
+11. Them ca nhan hoa tim kiem dua tren hanh vi user (events + profile + rerank)
 
 Trang thai hien tai:
 - Co the chay local end-to-end
 - Co login theo user
-- Co semantic search voi arXiv API (ENABLE_ARXIV=true, ENABLE_SEMANTIC_SCHOLAR=false)
+- Co semantic search hybrid (ENABLE_ARXIV=true, ENABLE_SEMANTIC_SCHOLAR=true)
+- Co co che hoc so thich user de toi uu ket qua tim kiem lan sau
 - Co reading list, annotation, export citation
-- San sang de nang cap tiep voi Semantic Scholar API key, migration Alembic, monitoring, va production hardening.
+- San sang de nang cap tiep voi migration Alembic, monitoring, va production hardening.
 
-Ghi chu: Hien tai search chi su dung arXiv. Khi user co SEMANTIC_SCHOLAR_API_KEY, dat vao .env va set ENABLE_SEMANTIC_SCHOLAR=true de thuc hien hybrid search.
+Ghi chu: Hien tai search dang dung hybrid Semantic Scholar + arXiv.
 
 ## Phu luc A: Cach chay he thong
 
@@ -223,7 +286,7 @@ Ghi chu: Hien tai search chi su dung arXiv. Khi user co SEMANTIC_SCHOLAR_API_KEY
    - cp .env.example .env
 3. Cap nhat .env voi cac toggle nguon du lieu:
    - ENABLE_ARXIV=true (active, hoat dong)
-   - ENABLE_SEMANTIC_SCHOLAR=false (disabled vi 429 rate limit khong co API key; dat API_KEY de activate)
+   - ENABLE_SEMANTIC_SCHOLAR=true (active khi da co API key)
    - ENABLE_LIBRARY_CATALOG=false (optional)
    - USE_LOCAL_SEED_CATALOG=false (optional demo fallback)
 4. Cai dependency:

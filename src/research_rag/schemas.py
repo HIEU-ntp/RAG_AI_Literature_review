@@ -19,6 +19,14 @@ class AuthResponse(BaseModel):
     token_type: str = "bearer"
 
 
+class MeResponse(BaseModel):
+    id: int
+    email: EmailStr
+    full_name: str
+    is_admin: bool
+    is_active: bool
+
+
 class TopicCreateRequest(BaseModel):
     title: str = Field(min_length=3, max_length=255)
     description: str = Field(min_length=5)
@@ -92,3 +100,20 @@ class ReadingItemResponse(BaseModel):
     url: str
     citation_bibtex: str
     annotations: list[AnnotationResponse]
+
+
+class AdminUserResponse(BaseModel):
+    id: int
+    email: EmailStr
+    full_name: str
+    is_admin: bool
+    is_active: bool
+    created_at: datetime
+    topic_count: int
+    reading_item_count: int
+
+
+class AdminUserUpdateRequest(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=255)
+    is_admin: bool | None = None
+    is_active: bool | None = None

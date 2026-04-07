@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,6 +35,18 @@ class Settings(BaseSettings):
     enable_arxiv: bool = True
     enable_library_catalog: bool = True
     use_local_seed_catalog: bool = True
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        if not isinstance(value, str):
+            return value
+        prefix = "sqlite:///./"
+        if value.startswith(prefix):
+            db_rel = value[len(prefix):]
+            db_abs = (PROJECT_ROOT / db_rel).resolve()
+            return f"sqlite:///{db_abs.as_posix()}"
+        return value
 
 
 @lru_cache
