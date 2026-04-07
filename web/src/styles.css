@@ -1,13 +1,13 @@
 @import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:wght@500;600;700&display=swap");
 
 :root {
-  --bg: #f5f9ff;
+  --bg: #f4fbf6;
   --panel: #ffffff;
-  --line: #d9e7ff;
-  --text: #12315c;
-  --text-soft: #4d6c97;
-  --brand: #1456cc;
-  --brand-strong: #0d3f9a;
+  --line: #d6efdf;
+  --text: #143a2a;
+  --text-soft: #4e7a64;
+  --brand: #1f8f52;
+  --brand-strong: #14663a;
   --danger: #b42338;
   --ok: #047857;
 }
@@ -20,8 +20,8 @@ body {
   margin: 0;
   color: var(--text);
   background:
-    radial-gradient(circle at 15% 15%, #dce9ff 0%, transparent 45%),
-    radial-gradient(circle at 90% 10%, #cfe0ff 0%, transparent 35%),
+    radial-gradient(circle at 15% 15%, #d9f2e2 0%, transparent 45%),
+    radial-gradient(circle at 90% 10%, #ccebd8 0%, transparent 35%),
     var(--bg);
   font-family: "IBM Plex Sans", sans-serif;
 }
@@ -51,7 +51,7 @@ h3 {
 .bg-orb-a {
   width: 260px;
   height: 260px;
-  background: #c7ddff;
+  background: #bfe8cf;
   top: 10%;
   left: 8%;
 }
@@ -59,7 +59,7 @@ h3 {
 .bg-orb-b {
   width: 220px;
   height: 220px;
-  background: #b7d1ff;
+  background: #afe0c2;
   bottom: 12%;
   right: 12%;
 }
@@ -69,7 +69,7 @@ h3 {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 20px;
-  box-shadow: 0 16px 48px rgba(17, 55, 118, 0.14);
+  box-shadow: 0 16px 48px rgba(17, 118, 73, 0.14);
   padding: 28px;
   display: grid;
   gap: 12px;
@@ -120,7 +120,7 @@ button.primary {
 }
 
 button.ghost {
-  background: #f0f6ff;
+  background: #edf9f1;
   color: var(--brand);
 }
 
@@ -143,7 +143,7 @@ button.danger {
 .sidebar {
   border-right: 1px solid var(--line);
   padding: 24px;
-  background: linear-gradient(180deg, #f9fcff 0%, #eef5ff 100%);
+  background: linear-gradient(180deg, #f8fdf9 0%, #edf8f1 100%);
   display: grid;
   gap: 18px;
   align-content: start;
@@ -165,7 +165,7 @@ button.danger {
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 12px;
-  background: #e2eeff;
+  background: #dff4e8;
   color: var(--brand-strong);
 }
 
@@ -257,7 +257,7 @@ button.danger {
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 16px;
-  box-shadow: 0 8px 24px rgba(19, 58, 122, 0.08);
+  box-shadow: 0 8px 24px rgba(19, 122, 74, 0.08);
   display: grid;
   gap: 14px;
 }
@@ -275,7 +275,7 @@ button.danger {
 .loading-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(245, 249, 255, 0.72);
+  background: rgba(244, 251, 246, 0.72);
   border-radius: 16px;
   z-index: 3;
   display: grid;
@@ -290,7 +290,7 @@ button.danger {
   width: 46px;
   height: 46px;
   border-radius: 50%;
-  border: 4px solid #bfd5ff;
+  border: 4px solid #bfe8cf;
   border-top-color: var(--brand);
   animation: spin 0.9s linear infinite;
 }
