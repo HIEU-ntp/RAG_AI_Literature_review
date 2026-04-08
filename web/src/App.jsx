@@ -1,23 +1,39 @@
 import { useEffect, useMemo, useState } from "react";
 import bookLogo from "./assets/logo.png";
 
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
+const DEFAULT_API_BASE =
+  window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
+    ? "http://127.0.0.1:8000"
+    : "https://ai-research-production-0703.up.railway.app";
+const API_BASE = import.meta.env.VITE_API_BASE || DEFAULT_API_BASE;
 
 async function api(path, method = "GET", token = "", body, params) {
   const query = params ? `?${new URLSearchParams(params).toString()}` : "";
-  const resp = await fetch(`${API_BASE}${path}${query}`, {
-    method,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let resp;
+  try {
+    resp = await fetch(`${API_BASE}${path}${query}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new Error(`Cannot reach API at ${API_BASE}`);
+  }
 
   const text = await resp.text();
-  const data = text ? JSON.parse(text) : null;
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
   if (!resp.ok) {
-    throw new Error(data?.detail || `HTTP ${resp.status}`);
+    throw new Error(data?.detail || data?.message || `HTTP ${resp.status}`);
   }
   return data;
 }
