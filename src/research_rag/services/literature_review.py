@@ -8,6 +8,9 @@ from sqlalchemy.orm import Session
 from ..clients.openai_client import generate_literature_review
 from ..models import ReadingListItem, ResearchTopic
 from .cache import cache_literature_review, get_cached_literature_review
+from ..clients.qdrant_client import search_similar
+from ..clients.openai_client import embed_text
+from ..settings import settings
 
 
 def _review_cache_key(topic_id: int, items: list[dict]) -> str:
@@ -67,6 +70,20 @@ def build_saved_paper_review(db: Session, topic_id: int, user_id: int) -> dict:
             "paper_count": 0,
             "review": "No saved papers yet. Save a few papers first, then generate the literature review.",
         }
+
+    # enrich papers with top full-text chunks (if collection available)
+    try:
+        query_embedding = embed_text(topic.title or topic.description or "")
+        for p in papers:
+            # filter by paper_id payload
+            qdrant_filter = {"must": [{"key": "paper_id", "match": {"value": str(p.get("paper_id"))}}]}
+            hits = search_similar(query_embedding, limit=3, collection=settings.qdrant_fulltext_collection, filter=qdrant_filter)
+            snippets = [h["payload"].get("text", "") for h in hits if h.get("payload")]
+            p["fulltext_snippets"] = snippets
+    except Exception:
+        # ignore enrichment if Qdrant or embeddings are not available
+        for p in papers:
+            p["fulltext_snippets"] = []
 
     cache_key = _review_cache_key(topic_id, papers)
     cached = get_cached_literature_review(cache_key)

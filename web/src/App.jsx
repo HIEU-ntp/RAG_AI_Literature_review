@@ -401,7 +401,7 @@ export default function App() {
         {error && <div className="alert error">{error}</div>}
         {notice && <div className="alert success">{notice}</div>}
 
-        {(!me.is_admin || mainTab === "research") && (
+        {mainTab === "research" && (
           <>
             <section className="panel">
               <h2>Keyword Input Area</h2>

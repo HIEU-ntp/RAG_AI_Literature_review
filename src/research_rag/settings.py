@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str = ""
     qdrant_collection: str = "papers"
+    qdrant_fulltext_collection: str = "paper_chunks"
 
     openai_api_key: str = ""
     openai_chat_model: str = "gpt-4o-mini"

@@ -76,6 +76,7 @@ def generate_literature_review(topic_title: str, topic_description: str, papers:
             f"Venue: {paper.get('venue', '')}\n"
             f"Relevance summary: {paper.get('relevance_summary', '')}\n"
             f"Abstract: {paper.get('abstract', '')}\n"
+            f"Fulltext snippets: {('\n'.join(paper.get('fulltext_snippets', [])[:3]))}\n"
         )
 
     user_text = (

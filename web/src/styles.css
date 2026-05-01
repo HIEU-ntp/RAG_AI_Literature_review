@@ -361,3 +361,24 @@ ul {
     grid-template-columns: 1fr;
   }
 }
+
+.review-box {
+  margin-top: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8fdf9;
+  padding: 16px;
+  overflow-x: auto;
+  max-width: 100%;
+  word-break: break-word;
+  white-space: normal;
+}
+
+.review-box pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+  margin: 0;
+  font-family: "IBM Plex Sans", sans-serif;
+  color: var(--text);
+}

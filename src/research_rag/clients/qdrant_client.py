@@ -50,16 +50,49 @@ def upsert_paper_vector(point_id: str, vector: list[float], payload: dict) -> No
     )
 
 
-def search_similar(query_vector: list[float], limit: int = 20) -> list[dict]:
-    """Search similar vectors using Qdrant REST API"""
+def search_similar(query_vector: list[float], limit: int = 20, collection: str | None = None, filter: dict | None = None) -> list[dict]:
+    """Search similar vectors using Qdrant REST API
+
+    Parameters:
+    - query_vector: embedding vector
+    - limit: number of results
+    - collection: override collection name (defaults to settings.qdrant_collection)
+    - filter: optional Qdrant filter dict to include in the search
+    """
     # Use REST API directly to avoid client version incompatibilities
-    search_url = f"{settings.qdrant_url}/collections/{settings.qdrant_collection}/points/search"
-    
-    response = requests.post(
-        search_url,
-        json={"vector": query_vector, "limit": limit, "with_payload": True}
-    )
+    coll = collection or settings.qdrant_collection
+    search_url = f"{settings.qdrant_url}/collections/{coll}/points/search"
+
+    body: dict = {"vector": query_vector, "limit": limit, "with_payload": True}
+    if filter is not None:
+        body["filter"] = filter
+
+    response = requests.post(search_url, json=body)
     response.raise_for_status()
-    
+
     results = response.json().get("result", [])
-    return [{"score": hit["score"], "payload": hit["payload"]} for hit in results]
+    return [{"score": hit.get("score"), "payload": hit.get("payload")} for hit in results]
+
+
+def ensure_collection_named(collection_name: str, vector_size: int = 1536) -> None:
+    """Ensure a collection exists (used for fulltext chunk collection)."""
+    client = get_qdrant()
+    collections = [c.name for c in client.get_collections().collections]
+    if collection_name in collections:
+        return
+    client.create_collection(
+        collection_name=collection_name,
+        vectors_config=models.VectorParams(size=vector_size, distance=models.Distance.COSINE),
+    )
+
+
+def upsert_chunk_vector(point_id: str, vector: list[float], payload: dict, collection: str | None = None) -> None:
+    client = get_qdrant()
+    coll = collection or settings.qdrant_fulltext_collection
+    uuid_id = _string_to_uuid(point_id)
+    payload_with_id = dict(payload)
+    payload_with_id["point_id"] = point_id
+    client.upsert(
+        collection_name=coll,
+        points=[models.PointStruct(id=uuid_id, vector=vector, payload=payload_with_id)],
+    )
