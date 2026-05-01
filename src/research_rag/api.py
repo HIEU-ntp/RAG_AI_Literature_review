@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from .auth import create_access_token, hash_password, verify_password
-from .db import Base, engine, get_db
+from .db import Base, get_db, init_engine, get_engine
 from .deps import get_current_user, require_admin
 from .models import (
     Annotation,
@@ -42,8 +42,6 @@ from .services.retrieval import rag_search
 from .clients.openai_client import summarize_relevance
 from .settings import settings
 
-Base.metadata.create_all(bind=engine)
-
 app = FastAPI(title=settings.app_name)
 app.add_middleware(
     CORSMiddleware,
@@ -54,9 +52,24 @@ app.add_middleware(
 )
 
 
+@app.on_event("startup")
+async def startup_event():
+    """Initialize DB schema on first startup"""
+    try:
+        init_engine()
+        Base.metadata.create_all(bind=get_engine())
+    except Exception as e:
+        print(f"Warning: DB initialization during startup: {e}")
+
+
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
+
+
+@app.get("/debug/python")
+def debug_python() -> dict:
+    return {"executable": sys.executable, "sys_path": sys.path}
 
 
 @app.post("/auth/register", response_model=AuthResponse)

@@ -68,6 +68,7 @@ def generate_literature_review(topic_title: str, topic_description: str, papers:
 
     paper_blocks = []
     for index, paper in enumerate(papers, start=1):
+        fulltext_snippets = "\n".join(paper.get('fulltext_snippets', [])[:3])
         paper_blocks.append(
             f"Paper {index}:\n"
             f"Title: {paper.get('title', '')}\n"
@@ -76,7 +77,7 @@ def generate_literature_review(topic_title: str, topic_description: str, papers:
             f"Venue: {paper.get('venue', '')}\n"
             f"Relevance summary: {paper.get('relevance_summary', '')}\n"
             f"Abstract: {paper.get('abstract', '')}\n"
-            f"Fulltext snippets: {('\n'.join(paper.get('fulltext_snippets', [])[:3]))}\n"
+            f"Fulltext snippets: {fulltext_snippets}\n"
         )
 
     user_text = (

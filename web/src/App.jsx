@@ -4,7 +4,7 @@ import bookLogo from "./assets/logo.png";
 const DEFAULT_API_BASE =
   window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
     ? "http://127.0.0.1:8080"
-    : "https://ai-research-production-0703.up.railway.app";
+    : "https://research-rag-760679907616.asia-southeast1.run.app";
 const API_BASE = import.meta.env.VITE_API_BASE || DEFAULT_API_BASE;
 
 async function api(path, method = "GET", token = "", body, params) {
