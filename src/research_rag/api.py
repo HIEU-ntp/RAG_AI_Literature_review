@@ -21,6 +21,8 @@ from .schemas import (
     AnnotationRequest,
     AnnotationResponse,
     AuthResponse,
+    LiteratureReviewRequest,
+    LiteratureReviewResponse,
     LoginRequest,
     MeResponse,
     PaperResult,
@@ -33,8 +35,11 @@ from .schemas import (
     TopicResponse,
 )
 from .services.citations import to_apa, to_bibtex
+from .services.literature_review import build_saved_paper_review
+from .services.live_retrieval import live_rag_search
 from .services.personalization import load_user_profile, log_user_event, rebuild_user_profile
 from .services.retrieval import rag_search
+from .clients.openai_client import summarize_relevance
 from .settings import settings
 
 Base.metadata.create_all(bind=engine)
@@ -294,14 +299,43 @@ def search_topic(
     db.commit()
     user_profile = load_user_profile(db, current_user.id)
 
-    results = rag_search(
-        query=payload.query,
-        topic_description=topic.description,
-        top_k=payload.top_k,
-        user_profile=user_profile,
-    )
+    if payload.search_mode == "live":
+        results = live_rag_search(
+            query=payload.query,
+            topic_description=topic.description,
+            top_k=payload.top_k,
+            user_profile=user_profile,
+            user_id=current_user.id,
+        )
+    else:
+        results = rag_search(
+            query=payload.query,
+            topic_description=topic.description,
+            top_k=payload.top_k,
+            user_profile=user_profile,
+            user_id=current_user.id,  # Pass user_id for caching personalized results
+        )
 
-    paper_results = [PaperResult(**item) for item in results]
+    # Build response with safe defaults for optional fields
+    paper_results = []
+    for item in results:
+        paper_results.append(
+            PaperResult(
+                provider=item.get("provider", ""),
+                provider_id=item.get("provider_id", ""),
+                title=item.get("title", ""),
+                abstract=item.get("abstract", ""),
+                year=item.get("year", ""),
+                authors=item.get("authors", ""),
+                url=item.get("url", ""),
+                venue=item.get("venue", ""),
+                relevance_score=item.get("relevance_score", 0.0),
+                relevance_summary="",  # Removed from search, only computed on save
+                citation_bibtex=item.get("citation_bibtex", ""),
+                matched_chunk=item.get("matched_chunk", ""),
+                matched_chunk_count=int(item.get("matched_chunk_count", 0) or 0),
+            )
+        )
     return SearchResponse(query=payload.query, results=paper_results)
 
 
@@ -352,6 +386,18 @@ def save_to_reading_list(
         db.add(paper)
         db.flush()
 
+    # Compute relevance summary if not provided
+    relevance_summary = payload.relevance_summary
+    if not relevance_summary:
+        try:
+            relevance_summary = summarize_relevance(
+                topic_description=topic.description,
+                paper_title=payload.title,
+                paper_abstract=payload.abstract,
+            )
+        except Exception:
+            relevance_summary = ""
+
     existing = (
         db.query(ReadingListItem)
         .filter(
@@ -369,7 +415,7 @@ def save_to_reading_list(
             topic_id=payload.topic_id,
             paper_id=paper.id,
             relevance_score=payload.relevance_score,
-            relevance_summary=payload.relevance_summary,
+            relevance_summary=relevance_summary,
         )
         db.add(item)
 
@@ -518,3 +564,23 @@ def export_citations(
     )
     db.commit()
     return {"format": format, "content": "\n\n".join(lines)}
+
+
+@app.post("/literature-review", response_model=LiteratureReviewResponse)
+def literature_review(
+    payload: LiteratureReviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> LiteratureReviewResponse:
+    try:
+        result = build_saved_paper_review(db, payload.topic_id, current_user.id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Topic not found")
+
+    return LiteratureReviewResponse(
+        topic_id=result["topic_id"],
+        topic_title=result["topic_title"],
+        paper_count=result["paper_count"],
+        review=result["review"],
+        cached=result.get("cached", False),
+    )

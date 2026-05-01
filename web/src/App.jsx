@@ -3,7 +3,7 @@ import bookLogo from "./assets/logo.png";
 
 const DEFAULT_API_BASE =
   window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
-    ? "http://127.0.0.1:8000"
+    ? "http://127.0.0.1:8080"
     : "https://ai-research-production-0703.up.railway.app";
 const API_BASE = import.meta.env.VITE_API_BASE || DEFAULT_API_BASE;
 
@@ -56,9 +56,13 @@ export default function App() {
 
   const [query, setQuery] = useState("");
   const [topK, setTopK] = useState(10);
+  const [searchMode, setSearchMode] = useState("live");
   const [isSearching, setIsSearching] = useState(false);
   const [results, setResults] = useState([]);
   const [readingItems, setReadingItems] = useState([]);
+  const [reviewText, setReviewText] = useState("");
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewMeta, setReviewMeta] = useState(null);
   const [annotationsDraft, setAnnotationsDraft] = useState({});
   const [mainTab, setMainTab] = useState("research");
 
@@ -126,6 +130,27 @@ export default function App() {
     }
   }
 
+  async function generateLiteratureReview() {
+    if (!selectedTopicId) return;
+    setReviewLoading(true);
+    setError("");
+    try {
+      const data = await api("/literature-review", "POST", token, {
+        topic_id: selectedTopicId,
+      });
+      setReviewText(data.review || "");
+      setReviewMeta({
+        paperCount: data.paper_count || 0,
+        cached: !!data.cached,
+        topicTitle: data.topic_title || selectedTopic?.title || "",
+      });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setReviewLoading(false);
+    }
+  }
+
   async function refreshUsers() {
     try {
       const data = await api("/admin/users", "GET", token);
@@ -171,6 +196,8 @@ export default function App() {
     setSelectedTopicId(null);
     setResults([]);
     setReadingItems([]);
+    setReviewText("");
+    setReviewMeta(null);
     setUsers([]);
   }
 
@@ -196,6 +223,7 @@ export default function App() {
         topic_id: selectedTopicId,
         query,
         top_k: Number(topK),
+        search_mode: searchMode,
       });
       setResults(data.results || []);
     } catch (e) {
@@ -346,22 +374,28 @@ export default function App() {
             <h1>{selectedTopic?.title || "Select a topic"}</h1>
             <p>{selectedTopic?.description || "Start by creating a topic in the left panel."}</p>
           </div>
-          {me.is_admin && (
-            <div className="mode-switch main-mode-switch">
-              <button
-                className={mainTab === "research" ? "active" : ""}
-                onClick={() => setMainTab("research")}
-              >
-                Research Console
-              </button>
+          <div className="mode-switch main-mode-switch">
+            <button
+              className={mainTab === "research" ? "active" : ""}
+              onClick={() => setMainTab("research")}
+            >
+              Research Console
+            </button>
+            <button
+              className={mainTab === "review" ? "active" : ""}
+              onClick={() => setMainTab("review")}
+            >
+              Literature Review
+            </button>
+            {me.is_admin && (
               <button
                 className={mainTab === "admin" ? "active" : ""}
                 onClick={() => setMainTab("admin")}
               >
                 Admin Center
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </header>
 
         {error && <div className="alert error">{error}</div>}
@@ -371,10 +405,14 @@ export default function App() {
           <>
             <section className="panel">
               <h2>Keyword Input Area</h2>
-              <p className="section-note">Input research keywords and run semantic search.</p>
+              <p className="section-note">Live search pulls fresh candidates from Semantic Scholar and arXiv, then ranks them by the best matching chunk.</p>
               <div className="search-grid">
                 <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Describe your research need" />
                 <input type="number" min={5} max={30} value={topK} onChange={(e) => setTopK(e.target.value)} />
+                <select value={searchMode} onChange={(e) => setSearchMode(e.target.value)}>
+                  <option value="live">Live source search</option>
+                  <option value="indexed">Indexed Qdrant search</option>
+                </select>
                 <button className="primary" onClick={runSearch} disabled={!selectedTopicId || isSearching}>
                   {isSearching ? "Searching..." : "Run Search"}
                 </button>
@@ -395,6 +433,7 @@ export default function App() {
                   <article className="paper-card" key={`${item.provider}-${item.provider_id}`}>
                     <h3>{item.title}</h3>
                     <p className="meta">{item.provider} | score {Number(item.relevance_score).toFixed(3)}</p>
+                    {item.matched_chunk && <p className="meta">Matched chunk: {item.matched_chunk}</p>}
                     <p>{item.relevance_summary}</p>
                     <div className="paper-actions">
                       {item.url && <a href={item.url} target="_blank" rel="noreferrer">Open</a>}
@@ -404,13 +443,36 @@ export default function App() {
                 ))}
               </div>
             </section>
+          </>
+        )}
+
+        {mainTab === "review" && (
+          <>
+            <section className="panel">
+              <h2>Literature Review</h2>
+              <p className="section-note">Generate a draft literature review from papers you have saved for this topic.</p>
+              <div className="inline-actions">
+                <button className="primary" onClick={generateLiteratureReview} disabled={!selectedTopicId || reviewLoading}>
+                  {reviewLoading ? "Generating..." : "Generate Review"}
+                </button>
+                <button className="ghost" onClick={() => exportCitations("bibtex")} disabled={!selectedTopicId}>
+                  Export BibTeX
+                </button>
+                <button className="ghost" onClick={() => exportCitations("apa")} disabled={!selectedTopicId}>
+                  Export APA
+                </button>
+              </div>
+              <div className="alert" style={{ marginTop: 12 }}>
+                Saved papers: {readingItems.length} {reviewMeta ? `| Cached: ${reviewMeta.cached ? "yes" : "no"}` : ""}
+              </div>
+              <div className="review-box">
+                {reviewText ? <pre>{reviewText}</pre> : <p className="section-note">Click Generate Review to write a literature review from the current saved papers.</p>}
+              </div>
+            </section>
 
             <section className="panel">
-              <h2>Reading List</h2>
-              <div className="inline-actions">
-                <button className="ghost" onClick={() => exportCitations("bibtex")}>Export BibTeX</button>
-                <button className="ghost" onClick={() => exportCitations("apa")}>Export APA</button>
-              </div>
+              <h2>Saved Papers</h2>
+              <p className="section-note">These are the sources used for the literature review.</p>
               <div className="card-grid">
                 {readingItems.map((item) => (
                   <article className="paper-card" key={item.id}>

@@ -42,6 +42,7 @@ class SearchRequest(BaseModel):
     topic_id: int
     query: str = Field(min_length=5)
     top_k: int = Field(default=10, ge=1, le=50)
+    search_mode: str = Field(default="indexed", pattern="^(indexed|live)$")
 
 
 class PaperResult(BaseModel):
@@ -54,8 +55,10 @@ class PaperResult(BaseModel):
     url: str
     venue: str
     relevance_score: float
-    relevance_summary: str
-    citation_bibtex: str
+    relevance_summary: str = ""  # Optional, computed on-demand in save endpoint
+    citation_bibtex: str = ""  # Optional, computed in save endpoint
+    matched_chunk: str = ""
+    matched_chunk_count: int = 0
 
 
 class SearchResponse(BaseModel):
@@ -100,6 +103,18 @@ class ReadingItemResponse(BaseModel):
     url: str
     citation_bibtex: str
     annotations: list[AnnotationResponse]
+
+
+class LiteratureReviewRequest(BaseModel):
+    topic_id: int
+
+
+class LiteratureReviewResponse(BaseModel):
+    topic_id: int
+    topic_title: str
+    paper_count: int
+    review: str
+    cached: bool = False
 
 
 class AdminUserResponse(BaseModel):
