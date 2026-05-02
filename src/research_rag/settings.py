@@ -37,6 +37,19 @@ class Settings(BaseSettings):
     enable_library_catalog: bool = True
     use_local_seed_catalog: bool = True
 
+    @field_validator(
+        "openai_api_key",
+        "qdrant_api_key",
+        "semantic_scholar_api_key",
+        mode="before",
+    )
+    @classmethod
+    def strip_api_keys(cls, value: str) -> str:
+        """Strip whitespace and newlines from API keys to avoid header encoding issues."""
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
     @field_validator("database_url", mode="before")
     @classmethod
     def normalize_database_url(cls, value: str) -> str:
