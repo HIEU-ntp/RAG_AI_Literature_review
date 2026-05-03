@@ -58,7 +58,7 @@ python -m src.research_rag.jobs.ingestion \
 # 3. Test API
 curl http://localhost:8080/health
 
-# See INGESTION_GUIDE.md for full user flow
+# See docs/INGESTION_GUIDE.md for full user flow
 ```
 
 ### Production Deployment
@@ -80,7 +80,7 @@ gcloud scheduler jobs create http research-rag-ingest \
   --http-method=POST \
   --uri=https://research-rag.run.app/admin/ingest
 
-# See DEPLOYMENT.md for detailed steps
+# See docs/DEPLOYMENT.md for detailed steps
 ```
 
 ## Project Structure
@@ -116,12 +116,12 @@ Docker/Deployment:
 
 Documentation:
 ├── README.md                  # This file
-├── ARCHITECTURE.md            # System design & diagrams
-├── QUICK_REFERENCE.md         # Commands & examples
-├── DEPLOYMENT.md              # Cloud Run setup guide
-├── INGESTION_GUIDE.md         # How to run ingestion jobs
-├── REFACTORING_SUMMARY.md     # Detailed changes made
-└── REFACTORING_CHECKLIST.md   # Verification steps
+├── docs/ARCHITECTURE.md       # System design & diagrams
+├── docs/QUICK_REFERENCE.md    # Commands & examples
+├── docs/DEPLOYMENT.md         # Cloud Run setup guide
+├── docs/INGESTION_GUIDE.md    # How to run ingestion jobs
+├── docs/REFACTORING_SUMMARY.md # Detailed changes made
+└── docs/REFACTORING_CHECKLIST.md # Verification steps
 ```
 
 ## What's New?
@@ -229,7 +229,7 @@ python -m src.research_rag.jobs.ingestion \
   --limit 50 \
   --precompute-summaries
 
-# See INGESTION_GUIDE.md for full documentation
+# See docs/INGESTION_GUIDE.md for full documentation
 ```
 
 ### Test API
@@ -238,12 +238,12 @@ python -m src.research_rag.jobs.ingestion \
 curl http://localhost:8080/health
 
 # Create account and search
-# (See INGESTION_GUIDE.md for full flow)
+# (See docs/INGESTION_GUIDE.md for full flow)
 ```
 
 ## Production Deployment
 
-See **DEPLOYMENT.md** for:
+See **docs/DEPLOYMENT.md** for:
 - Google Cloud Run setup
 - Cloud SQL database configuration
 - Qdrant (managed or self-hosted)
@@ -264,12 +264,12 @@ gcloud run deploy research-rag \
 
 ## Documentation
 
-- **ARCHITECTURE.md** - System design, data flow, scalability (START HERE)
-- **QUICK_REFERENCE.md** - Commands, examples, troubleshooting
-- **DEPLOYMENT.md** - Cloud Run, Cloud SQL, monitoring
-- **INGESTION_GUIDE.md** - Local & cloud ingestion jobs
-- **REFACTORING_SUMMARY.md** - Detailed changes & migration
-- **REFACTORING_CHECKLIST.md** - Verification steps
+- **docs/ARCHITECTURE.md** - System design, data flow, scalability (START HERE)
+- **docs/QUICK_REFERENCE.md** - Commands, examples, troubleshooting
+- **docs/DEPLOYMENT.md** - Cloud Run, Cloud SQL, monitoring
+- **docs/INGESTION_GUIDE.md** - Local & cloud ingestion jobs
+- **docs/REFACTORING_SUMMARY.md** - Detailed changes & migration
+- **docs/REFACTORING_CHECKLIST.md** - Verification steps
 
 ## Key Concepts
 
@@ -316,7 +316,7 @@ A: Ensure summaries are only computed on save (not during search). Use caching -
 **Q: Qdrant connection error**  
 A: Verify `QDRANT_URL` environment variable. Run `docker-compose up -d` locally.
 
-See **QUICK_REFERENCE.md** for more troubleshooting.
+See **docs/QUICK_REFERENCE.md** for more troubleshooting.
 
 ## Performance Tips
 
@@ -350,10 +350,10 @@ Before refactoring: **~$0.05 per search** (5-10x more expensive)
 
 ## Questions?
 
-- **Architecture?** → Read ARCHITECTURE.md
-- **Deployment?** → Read DEPLOYMENT.md
-- **Ingestion?** → Read INGESTION_GUIDE.md
-- **Quick help?** → Read QUICK_REFERENCE.md
+- **Architecture?** → Read docs/ARCHITECTURE.md
+- **Deployment?** → Read docs/DEPLOYMENT.md
+- **Ingestion?** → Read docs/INGESTION_GUIDE.md
+- **Quick help?** → Read docs/QUICK_REFERENCE.md
 
 python -m src.agent
 ```
@@ -432,7 +432,7 @@ Set these Railway variables:
 
 ## Weekly Journal
 
-Update **[JOURNAL.md](./JOURNAL.md)** at the end of every week to document your product-building journey:
+Update **[JOURNAL.md](./docs/JOURNAL.md)** at the end of every week to document your product-building journey:
 
 - Features shipped
 - AI tools used and how they helped
@@ -440,11 +440,11 @@ Update **[JOURNAL.md](./JOURNAL.md)** at the end of every week to document your 
 - What you'd do differently
 - Plan for next week
 
-> JOURNAL.md **must be updated** before each PR. It is your learning record for the course.
+> docs/JOURNAL.md **must be updated** before each PR. It is your learning record for the course.
 
 ## Worklog
 
-Update **[WORKLOG.md](./WORKLOG.md)** whenever your team makes a technical decision or changes direction:
+Update **[WORKLOG.md](./docs/WORKLOG.md)** whenever your team makes a technical decision or changes direction:
 
 - **Technical decisions** — why did you choose this approach over alternatives?
 - **Task assignments** — who does what, by when

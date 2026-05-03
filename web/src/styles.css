@@ -382,3 +382,183 @@ ul {
   font-family: "IBM Plex Sans", sans-serif;
   color: var(--text);
 }
+
+/* Firebase Auth Styles */
+.auth-container {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.auth-box {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 40px;
+  max-width: 400px;
+  width: 100%;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.07);
+}
+
+.auth-box h1 {
+  margin-bottom: 24px;
+  color: var(--brand-strong);
+  text-align: center;
+}
+
+.form-group {
+  margin-bottom: 20px;
+}
+
+.form-group label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: 500;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.form-group input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 14px;
+  transition: border-color 0.2s;
+}
+
+.form-group input:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(31, 143, 82, 0.1);
+}
+
+.auth-box button {
+  width: 100%;
+  padding: 12px;
+  background: var(--brand);
+  color: white;
+  border: none;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 16px;
+  transition: background 0.2s;
+}
+
+.auth-box button:hover:not(:disabled) {
+  background: var(--brand-strong);
+}
+
+.auth-box button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.primary-btn,
+.secondary-btn {
+  width: 100%;
+  padding: 12px;
+  margin-top: 12px;
+  border: none;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 16px;
+  transition: background 0.2s;
+}
+
+.primary-btn {
+  background: var(--brand);
+  color: white;
+}
+
+.primary-btn:hover:not(:disabled) {
+  background: var(--brand-strong);
+}
+
+.secondary-btn {
+  background: var(--line);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+
+.secondary-btn:hover:not(:disabled) {
+  background: #e8f5f0;
+}
+
+.error-message {
+  background-color: #fee;
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  padding: 12px;
+  border-radius: 6px;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+
+.success-message {
+  background-color: #ecfdf5;
+  border: 1px solid var(--ok);
+  color: var(--ok);
+  padding: 12px;
+  border-radius: 6px;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+
+.auth-link {
+  text-align: center;
+  margin-top: 20px;
+  font-size: 14px;
+  color: var(--text-soft);
+}
+
+.auth-link a {
+  color: var(--brand);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.auth-link a:hover {
+  text-decoration: underline;
+}
+
+.auth-box.success {
+  border-color: var(--ok);
+}
+
+.auth-box.success h1 {
+  color: var(--ok);
+}
+
+.verify-content {
+  text-align: center;
+}
+
+.email-highlight {
+  background-color: var(--line);
+  padding: 12px;
+  border-radius: 6px;
+  margin: 16px 0;
+  font-weight: 600;
+  color: var(--brand-strong);
+}
+
+.verify-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.loading {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  font-size: 18px;
+  color: var(--text-soft);
+}

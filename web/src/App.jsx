@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import bookLogo from "./assets/logo.png";
+import { useAuth } from "./contexts/AuthContext";
 
 const DEFAULT_API_BASE =
   window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
@@ -39,15 +40,11 @@ async function api(path, method = "GET", token = "", body, params) {
 }
 
 export default function App() {
-  const [token, setToken] = useState(localStorage.getItem("token") || "");
+  const { user, loading: authLoading, getToken, logout: firebaseLogout } = useAuth();
+  const [token, setToken] = useState("");
   const [me, setMe] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-
-  const [authMode, setAuthMode] = useState("login");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
 
   const [topics, setTopics] = useState([]);
   const [selectedTopicId, setSelectedTopicId] = useState(null);
@@ -76,13 +73,20 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!token) {
+    if (!user) {
+      setToken("");
       setMe(null);
       return;
     }
     (async () => {
       try {
-        const profile = await api("/auth/me", "GET", token);
+        const idToken = await getToken();
+        if (!idToken) {
+          setToken("");
+          return;
+        }
+        setToken(idToken);
+        const profile = await api("/auth/me", "GET", idToken);
         setMe(profile);
         setError("");
       } catch (e) {
@@ -90,7 +94,7 @@ export default function App() {
         logout();
       }
     })();
-  }, [token]);
+  }, [user, getToken]);
 
   useEffect(() => {
     if (!token) return;
@@ -169,28 +173,8 @@ export default function App() {
     }
   }
 
-  async function doAuth() {
-    setError("");
-    setNotice("");
-    try {
-      const payload = authMode === "register"
-        ? { email, password, full_name: fullName }
-        : { email, password };
-      const data = await api(
-        authMode === "register" ? "/auth/register" : "/auth/login",
-        "POST",
-        "",
-        payload
-      );
-      localStorage.setItem("token", data.access_token);
-      setToken(data.access_token);
-    } catch (e) {
-      setError(e.message);
-    }
-  }
-
-  function logout() {
-    localStorage.removeItem("token");
+  async function logout() {
+    await firebaseLogout();
     setToken("");
     setTopics([]);
     setSelectedTopicId(null);
@@ -302,33 +286,8 @@ export default function App() {
     }
   }
 
-  if (!token || !me) {
-    return (
-      <div className="auth-shell">
-        <div className="bg-orb bg-orb-a" />
-        <div className="bg-orb bg-orb-b" />
-        <div className="auth-card">
-          <h1>Research Recommender</h1>
-          <p className="subtitle">Academic discovery workspace</p>
-          <div className="mode-switch">
-            <button className={authMode === "login" ? "active" : ""} onClick={() => setAuthMode("login")}>Login</button>
-            <button className={authMode === "register" ? "active" : ""} onClick={() => setAuthMode("register")}>Register</button>
-          </div>
-
-          <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" />
-          <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" placeholder="Password" />
-          {authMode === "register" && (
-            <input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Full name" />
-          )}
-
-          <button className="primary" onClick={doAuth}>
-            {authMode === "register" ? "Create Account" : "Login"}
-          </button>
-
-          {error && <p className="error">{error}</p>}
-        </div>
-      </div>
-    );
+  if (authLoading || !user || !token || !me) {
+    return <div className="loading">Loading your workspace...</div>;
   }
 
   return (
