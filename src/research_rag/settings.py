@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     arxiv_url: str = "https://export.arxiv.org/api/query"
     library_catalog_api_url: str = ""
     enable_semantic_scholar: bool = True
-    enable_arxiv: bool = True
+    enable_arxiv: bool = False
     enable_library_catalog: bool = True
     use_local_seed_catalog: bool = True
 

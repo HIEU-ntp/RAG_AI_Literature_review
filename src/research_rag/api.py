@@ -323,6 +323,26 @@ def delete_topic(
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found")
     
+    # Delete related records first
+    reading_item_ids = [
+        rid
+        for (rid,) in db.query(ReadingListItem.id)
+        .filter(ReadingListItem.topic_id == topic_id)
+        .all()
+    ]
+    if reading_item_ids:
+        db.query(Annotation).filter(
+            Annotation.reading_list_item_id.in_(reading_item_ids)
+        ).delete(synchronize_session=False)
+    
+    db.query(ReadingListItem).filter(ReadingListItem.topic_id == topic_id).delete(
+        synchronize_session=False
+    )
+    db.query(SearchLog).filter(SearchLog.topic_id == topic_id).delete(
+        synchronize_session=False
+    )
+    
+    # Then delete the topic
     db.delete(topic)
     db.commit()
     return {"status": "deleted", "topic_id": topic_id}

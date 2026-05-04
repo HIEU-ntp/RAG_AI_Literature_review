@@ -326,27 +326,28 @@ button.small {
   pointer-events: none;
 }
 
-.loading-overlay {
-  position: absolute;
-  inset: 0;
-  background: rgba(255, 255, 255, 0.9);
-  border-radius: 12px;
-  z-index: 3;
-  display: grid;
-  place-items: center;
-  align-content: center;
+.loading-notification {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  background: #10b981;
+  color: white;
+  padding: 12px 16px;
+  border-radius: 8px;
+  z-index: 999;
+  display: flex;
+  align-items: center;
   gap: 10px;
-  text-align: center;
-  color: var(--brand);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  font-size: 14px;
+  font-weight: 500;
 }
 
-.spinner {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  border: 3px solid #e5e5e5;
-  border-top-color: var(--brand);
-  animation: spin 0.8s linear infinite;
+.loading-icon {
+  width: 20px;
+  height: 20px;
+  animation: spin 1s linear infinite;
+  flex-shrink: 0;
 }
 
 @keyframes spin {

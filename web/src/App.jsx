@@ -199,7 +199,7 @@ export default function App() {
     try {
       setIsLoading(true);
       setLoadingMessage("Creating topic...");
-      await api("/topics", "POST", token, {
+      const newTopic = await api("/topics", "POST", token, {
         title: topicTitle,
         description: topicDescription,
       });
@@ -207,6 +207,8 @@ export default function App() {
       setTopicTitle("");
       setTopicDescription("");
       await refreshTopics();
+      // Select the newly created topic and navigate to research tab
+      setSelectedTopicId(newTopic.id);
       setCurrentPage("research");
     } catch (e) {
       setError(e.message);
@@ -403,9 +405,12 @@ export default function App() {
         {notice && <div className="alert alert-success">{notice}</div>}
 
         {isLoading && (
-          <div className="loading-overlay" style={{ position: "fixed", inset: 0, zIndex: 999, borderRadius: 0 }}>
-            <div className="spinner" />
-            <p>{loadingMessage}</p>
+          <div className="loading-notification">
+            <svg className="loading-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="11" cy="11" r="8"></circle>
+              <path d="m21 21-4.35-4.35"></path>
+            </svg>
+            <span>{loadingMessage}</span>
           </div>
         )}
 
@@ -526,7 +531,7 @@ export default function App() {
                           </div>
                           <p>{topic.description || "No description added."}</p>
                           <div className="topic-card-actions">
-                            <button className="button button-secondary button-small" onClick={() => setSelectedTopicId(topic.id)}>Select</button>
+                            <button className="button button-secondary button-small" onClick={() => { setSelectedTopicId(topic.id); setCurrentPage("research"); }}>Select</button>
                           </div>
                         </>
                       )}
@@ -614,7 +619,7 @@ export default function App() {
                     <button
                       key={topic.id}
                       className={selectedTopicId === topic.id ? "topic-card topic-card-button active" : "topic-card topic-card-button"}
-                      onClick={() => setSelectedTopicId(topic.id)}
+                      onClick={() => { setSelectedTopicId(topic.id); setCurrentPage("research"); }}
                     >
                       <h3>{topic.title}</h3>
                       <p>{topic.description || "No description"}</p>
