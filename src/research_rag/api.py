@@ -281,6 +281,53 @@ def list_topics(
     ]
 
 
+@app.put("/topics/{topic_id}", response_model=TopicResponse)
+def update_topic(
+    topic_id: int,
+    payload: TopicCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> TopicResponse:
+    topic = (
+        db.query(ResearchTopic)
+        .filter(
+            ResearchTopic.id == topic_id,
+            ResearchTopic.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    
+    topic.title = payload.title
+    topic.description = payload.description
+    db.commit()
+    db.refresh(topic)
+    return TopicResponse(id=topic.id, title=topic.title, description=topic.description)
+
+
+@app.delete("/topics/{topic_id}")
+def delete_topic(
+    topic_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    topic = (
+        db.query(ResearchTopic)
+        .filter(
+            ResearchTopic.id == topic_id,
+            ResearchTopic.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    
+    db.delete(topic)
+    db.commit()
+    return {"status": "deleted", "topic_id": topic_id}
+
+
 @app.post("/search", response_model=SearchResponse)
 def search_topic(
     payload: SearchRequest,

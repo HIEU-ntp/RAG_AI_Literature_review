@@ -67,6 +67,12 @@ export default function App() {
   const [userDraft, setUserDraft] = useState({});
   const [confirmDelete, setConfirmDelete] = useState({});
 
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadingMessage, setLoadingMessage] = useState("");
+  const [editingTopicId, setEditingTopicId] = useState(null);
+  const [editingTopicTitle, setEditingTopicTitle] = useState("");
+  const [editingTopicDescription, setEditingTopicDescription] = useState("");
+
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
     [topics, selectedTopicId]
@@ -137,6 +143,8 @@ export default function App() {
   async function generateLiteratureReview() {
     if (!selectedTopicId) return;
     setReviewLoading(true);
+    setIsLoading(true);
+    setLoadingMessage("Generating literature review...");
     setError("");
     try {
       const data = await api("/literature-review", "POST", token, {
@@ -152,6 +160,8 @@ export default function App() {
       setError(e.message);
     } finally {
       setReviewLoading(false);
+      setIsLoading(false);
+      setLoadingMessage("");
     }
   }
 
@@ -187,6 +197,8 @@ export default function App() {
 
   async function createTopic() {
     try {
+      setIsLoading(true);
+      setLoadingMessage("Creating topic...");
       await api("/topics", "POST", token, {
         title: topicTitle,
         description: topicDescription,
@@ -195,8 +207,12 @@ export default function App() {
       setTopicTitle("");
       setTopicDescription("");
       await refreshTopics();
+      setCurrentPage("research");
     } catch (e) {
       setError(e.message);
+    } finally {
+      setIsLoading(false);
+      setLoadingMessage("");
     }
   }
 
@@ -212,8 +228,46 @@ export default function App() {
     }
   }
 
+  function editTopic(topicId) {
+    const topic = topics.find((t) => t.id === topicId);
+    if (topic) {
+      setEditingTopicId(topicId);
+      setEditingTopicTitle(topic.title);
+      setEditingTopicDescription(topic.description || "");
+    }
+  }
+
+  async function updateTopic(topicId) {
+    try {
+      setIsLoading(true);
+      setLoadingMessage("Updating topic...");
+      await api(`/topics/${topicId}`, "PUT", token, {
+        title: editingTopicTitle,
+        description: editingTopicDescription,
+      });
+      setNotice("Topic updated");
+      setEditingTopicId(null);
+      setEditingTopicTitle("");
+      setEditingTopicDescription("");
+      await refreshTopics();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setIsLoading(false);
+      setLoadingMessage("");
+    }
+  }
+
+  function cancelEditTopic() {
+    setEditingTopicId(null);
+    setEditingTopicTitle("");
+    setEditingTopicDescription("");
+  }
+
   async function runSearch() {
     setIsSearching(true);
+    setIsLoading(true);
+    setLoadingMessage("Searching papers...");
     try {
       const data = await api("/search", "POST", token, {
         topic_id: selectedTopicId,
@@ -226,11 +280,15 @@ export default function App() {
       setError(e.message);
     } finally {
       setIsSearching(false);
+      setIsLoading(false);
+      setLoadingMessage("");
     }
   }
 
   async function savePaper(item) {
     try {
+      setIsLoading(true);
+      setLoadingMessage("Saving paper...");
       await api("/reading-list/save", "POST", token, {
         topic_id: selectedTopicId,
         ...item,
@@ -239,6 +297,9 @@ export default function App() {
       await refreshReadingList();
     } catch (e) {
       setError(e.message);
+    } finally {
+      setIsLoading(false);
+      setLoadingMessage("");
     }
   }
 
@@ -341,6 +402,13 @@ export default function App() {
         {error && <div className="alert alert-error">{error}</div>}
         {notice && <div className="alert alert-success">{notice}</div>}
 
+        {isLoading && (
+          <div className="loading-overlay" style={{ position: "fixed", inset: 0, zIndex: 999, borderRadius: 0 }}>
+            <div className="spinner" />
+            <p>{loadingMessage}</p>
+          </div>
+        )}
+
         {currentPage === "home" && (
           <section className="hero-layout">
             <div className="hero-frame">
@@ -425,14 +493,43 @@ export default function App() {
                 ) : (
                   topics.map((topic) => (
                     <article key={topic.id} className={selectedTopicId === topic.id ? "topic-card topic-card-active" : "topic-card"}>
-                      <div className="topic-card-top">
-                        <h3>{topic.title}</h3>
-                        <button className="button button-danger button-small" onClick={() => deleteTopic(topic.id)}>Delete</button>
-                      </div>
-                      <p>{topic.description || "No description added."}</p>
-                      <div className="topic-card-actions">
-                        <button className="button button-secondary button-small" onClick={() => setSelectedTopicId(topic.id)}>Select</button>
-                      </div>
+                      {editingTopicId === topic.id ? (
+                        <>
+                          <div className="topic-card-top">
+                            <input
+                              className="field"
+                              value={editingTopicTitle}
+                              onChange={(e) => setEditingTopicTitle(e.target.value)}
+                              placeholder="Topic title"
+                            />
+                          </div>
+                          <textarea
+                            className="field field-textarea"
+                            value={editingTopicDescription}
+                            onChange={(e) => setEditingTopicDescription(e.target.value)}
+                            placeholder="Topic description"
+                            rows={3}
+                          />
+                          <div className="topic-card-actions">
+                            <button className="button button-primary button-small" onClick={() => updateTopic(topic.id)}>Save</button>
+                            <button className="button button-secondary button-small" onClick={cancelEditTopic}>Cancel</button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="topic-card-top">
+                            <h3>{topic.title}</h3>
+                            <div className="topic-card-actions-top">
+                              <button className="button button-secondary button-small" onClick={() => editTopic(topic.id)}>Edit</button>
+                              <button className="button button-danger button-small" onClick={() => deleteTopic(topic.id)}>Delete</button>
+                            </div>
+                          </div>
+                          <p>{topic.description || "No description added."}</p>
+                          <div className="topic-card-actions">
+                            <button className="button button-secondary button-small" onClick={() => setSelectedTopicId(topic.id)}>Select</button>
+                          </div>
+                        </>
+                      )}
                     </article>
                   ))
                 )}
@@ -502,6 +599,31 @@ export default function App() {
 
         {currentPage === "review" && (
           <section className="page-grid">
+            <div className="panel panel-tight">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">Topics</p>
+                  <h2>Select a topic</h2>
+                </div>
+              </div>
+              <div className="topic-grid">
+                {topics.length === 0 ? (
+                  <div className="empty-state">No topics yet. Create a topic first.</div>
+                ) : (
+                  topics.map((topic) => (
+                    <button
+                      key={topic.id}
+                      className={selectedTopicId === topic.id ? "topic-card topic-card-button active" : "topic-card topic-card-button"}
+                      onClick={() => setSelectedTopicId(topic.id)}
+                    >
+                      <h3>{topic.title}</h3>
+                      <p>{topic.description || "No description"}</p>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
             <div className="panel panel-tight">
               <div className="panel-heading">
                 <div>
