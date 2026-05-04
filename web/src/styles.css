@@ -997,6 +997,21 @@ ul {
   margin-top: 18px;
 }
 
+.search-source-pill {
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  border: 1px solid rgba(24, 63, 62, 0.2);
+  border-radius: 10px;
+  background: rgba(24, 63, 62, 0.06);
+  color: #2d5250;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .search-hint {
   color: #607473;
   font-size: 13px;

@@ -1,4 +1,4 @@
-"""Live research search against Semantic Scholar only.
+"""Live research search against Semantic Scholar and arXiv.
 
 This path does not depend on the Qdrant index. It fetches fresh candidates from
 the external sources, chunks the returned paper text, embeds the chunks, and
@@ -12,14 +12,12 @@ import re
 from collections import defaultdict
 
 from ..clients.openai_client import embed_text, embed_texts
-from ..clients.sources import search_semantic_scholar
+from ..clients.sources import search_arxiv, search_semantic_scholar
 from ..settings import settings
 from .cache import cache_live_search_results, get_cached_live_search_results, get_cached_query_embedding
 from .personalization import personalize_ranked_results
 
 logger = logging.getLogger(__name__)
-
-
 def _normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip()
 
@@ -83,6 +81,12 @@ def _collect_candidates(query: str, topic_description: str, source_limit: int) -
         except Exception as exc:
             logger.warning(f"Semantic Scholar live search failed: {exc}")
 
+    if settings.enable_arxiv:
+        try:
+            papers.extend(search_arxiv(candidate_query, limit=source_limit))
+        except Exception as exc:
+            logger.warning(f"arXiv live search failed: {exc}")
+
     return _dedup_candidates(papers)
 
 
@@ -94,7 +98,7 @@ def live_rag_search(
     user_id: int | None = None,
     source_limit: int | None = None,
 ) -> list[dict]:
-    """Search fresh papers from Semantic Scholar using chunk ranking."""
+    """Search fresh papers from Semantic Scholar and arXiv using chunk ranking."""
 
     cache_query = _build_candidate_query(query, topic_description)
     cached = get_cached_live_search_results(cache_query, user_id)

@@ -54,7 +54,6 @@ export default function App() {
 
   const [query, setQuery] = useState("");
   const [topK, setTopK] = useState(10);
-  const [searchMode, setSearchMode] = useState("live");
   const [isSearching, setIsSearching] = useState(false);
   const [results, setResults] = useState([]);
   const [readingItems, setReadingItems] = useState([]);
@@ -275,7 +274,7 @@ export default function App() {
         topic_id: selectedTopicId,
         query,
         top_k: Number(topK),
-        search_mode: searchMode,
+        search_mode: "live",
       });
       setResults(data.results || []);
     } catch (e) {
@@ -559,10 +558,7 @@ export default function App() {
                   <div className="search-bar">
                     <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Describe the research question" />
                     <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
-                    <select className="field field-small" value={searchMode} onChange={(e) => setSearchMode(e.target.value)}>
-                      <option value="live">Live search</option>
-                      <option value="indexed">Indexed search</option>
-                    </select>
+                    <div className="search-source-pill">Semantic Scholar + arXiv</div>
                     <button className="button button-primary" onClick={runSearch} disabled={isSearching}>
                       {isSearching ? "Searching..." : "Search"}
                     </button>

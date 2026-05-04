@@ -3,11 +3,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import time
 import xml.etree.ElementTree as ET
 
 import httpx
 
 from ..settings import settings
+
+
+class SemanticScholarRateLimitError(RuntimeError):
+    """Raised when Semantic Scholar API returns HTTP 429 after retries."""
 
 
 def _safe_text(value: str | None) -> str:
@@ -20,14 +25,29 @@ def search_semantic_scholar(query: str, limit: int = 20) -> list[dict]:
         headers["x-api-key"] = settings.semantic_scholar_api_key
 
     fields = "title,abstract,authors,year,url,venue,paperId"
+    payload = None
+    retry_limit = max(1, int(limit))
     with httpx.Client(timeout=15) as client:
-        resp = client.get(
-            f"{settings.semantic_scholar_url}/paper/search",
-            params={"query": query, "limit": limit, "fields": fields},
-            headers=headers,
-        )
-        resp.raise_for_status()
-        payload = resp.json()
+        for attempt in range(3):
+            resp = client.get(
+                f"{settings.semantic_scholar_url}/paper/search",
+                params={"query": query, "limit": retry_limit, "fields": fields},
+                headers=headers,
+            )
+            if resp.status_code == 429:
+                # Backoff and reduce request size to improve chance of successful retry.
+                if attempt < 2:
+                    retry_limit = max(5, retry_limit // 2)
+                    time.sleep(0.6 * (attempt + 1))
+                    continue
+                raise SemanticScholarRateLimitError("Semantic Scholar rate limit exceeded (HTTP 429)")
+
+            resp.raise_for_status()
+            payload = resp.json()
+            break
+
+    if payload is None:
+        return []
 
     out: list[dict] = []
     for item in payload.get("data", []):
