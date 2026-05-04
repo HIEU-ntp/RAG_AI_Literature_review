@@ -45,6 +45,7 @@ export default function App() {
   const [me, setMe] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [currentPage, setCurrentPage] = useState("home");
 
   const [topics, setTopics] = useState([]);
   const [selectedTopicId, setSelectedTopicId] = useState(null);
@@ -61,7 +62,6 @@ export default function App() {
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewMeta, setReviewMeta] = useState(null);
   const [annotationsDraft, setAnnotationsDraft] = useState({});
-  const [mainTab, setMainTab] = useState("research");
 
   const [users, setUsers] = useState([]);
   const [userDraft, setUserDraft] = useState({});
@@ -200,6 +200,18 @@ export default function App() {
     }
   }
 
+  async function deleteTopic(topicId) {
+    if (!confirm("Delete this topic? This cannot be undone.")) return;
+    try {
+      await api(`/topics/${topicId}`, "DELETE", token);
+      setNotice("Topic deleted");
+      if (selectedTopicId === topicId) setSelectedTopicId(null);
+      await refreshTopics();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
   async function runSearch() {
     setIsSearching(true);
     try {
@@ -290,239 +302,289 @@ export default function App() {
     return <div className="loading">Loading your workspace...</div>;
   }
 
+  const navItems = [
+    { id: "home", label: "Home" },
+    { id: "topic", label: "Topic" },
+    { id: "research", label: "Research" },
+    { id: "review", label: "Review" },
+    { id: "contact", label: "Contact" },
+  ];
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div>
-          <h2 className="brand-logo" aria-label="Research logo" title="Research">
-            <img src={bookLogo} alt="Research book logo" />
-          </h2>
-          <p>{me.full_name}</p>
-          <span className="pill">{me.is_admin ? "Admin" : "User"}</span>
-        </div>
-
-        <section>
-          <h3>Topic Area</h3>
-          <p className="section-note">Create and manage research topics.</p>
-          <input value={topicTitle} onChange={(e) => setTopicTitle(e.target.value)} placeholder="Topic title" />
-          <textarea value={topicDescription} onChange={(e) => setTopicDescription(e.target.value)} placeholder="Topic description" rows={3} />
-          <button className="primary" onClick={createTopic}>Add Topic</button>
-        </section>
-
-        <section>
-          <h3>Your Topics</h3>
-          <div className="topic-list">
-            {topics.map((topic) => (
-              <button
-                key={topic.id}
-                className={selectedTopicId === topic.id ? "topic active" : "topic"}
-                onClick={() => setSelectedTopicId(topic.id)}
-              >
-                {topic.title}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <button className="ghost" onClick={logout}>Logout</button>
-      </aside>
-
-      <main className="main-content">
-        <header className="page-header">
+    <div className="research-app">
+      <div className="research-shell">
+        <header className="research-header">
           <div>
-            <h1>{selectedTopic?.title || "Select a topic"}</h1>
-            <p>{selectedTopic?.description || "Start by creating a topic in the left panel."}</p>
+            <p className="research-eyebrow">Research discovery workspace</p>
+            <h1>Find papers, organize topics, and draft reviews</h1>
           </div>
-          <div className="mode-switch main-mode-switch">
-            <button
-              className={mainTab === "research" ? "active" : ""}
-              onClick={() => setMainTab("research")}
-            >
-              Research Console
+          <div className="research-header-actions">
+            <span className="research-user">{me.full_name}</span>
+            <button className="button button-ghost" onClick={logout}>
+              Logout
             </button>
-            <button
-              className={mainTab === "review" ? "active" : ""}
-              onClick={() => setMainTab("review")}
-            >
-              Literature Review
-            </button>
-            {me.is_admin && (
-              <button
-                className={mainTab === "admin" ? "active" : ""}
-                onClick={() => setMainTab("admin")}
-              >
-                Admin Center
-              </button>
-            )}
           </div>
         </header>
 
-        {error && <div className="alert error">{error}</div>}
-        {notice && <div className="alert success">{notice}</div>}
+        <nav className="research-nav" aria-label="Main navigation">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              className={currentPage === item.id ? "button button-nav active" : "button button-nav"}
+              onClick={() => setCurrentPage(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
 
-        {mainTab === "research" && (
-          <>
-            <section className="panel">
-              <h2>Keyword Input Area</h2>
-              <p className="section-note">Live search pulls fresh candidates from Semantic Scholar and arXiv, then ranks them by the best matching chunk.</p>
-              <div className="search-grid">
-                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Describe your research need" />
-                <input type="number" min={5} max={30} value={topK} onChange={(e) => setTopK(e.target.value)} />
-                <select value={searchMode} onChange={(e) => setSearchMode(e.target.value)}>
-                  <option value="live">Live source search</option>
-                  <option value="indexed">Indexed Qdrant search</option>
-                </select>
-                <button className="primary" onClick={runSearch} disabled={!selectedTopicId || isSearching}>
-                  {isSearching ? "Searching..." : "Run Search"}
-                </button>
-              </div>
-            </section>
+        {error && <div className="alert alert-error">{error}</div>}
+        {notice && <div className="alert alert-success">{notice}</div>}
 
-            <section className={`panel results-panel ${isSearching ? "loading" : ""}`}>
-              <h2>Research Results Area</h2>
-              <p className="section-note">Review candidate papers, relevance, and save useful results.</p>
-              {isSearching && (
-                <div className="loading-overlay" role="status" aria-live="polite">
-                  <div className="spinner" />
-                  <p>Searching research papers...</p>
-                </div>
-              )}
-              <div className="card-grid">
-                {results.map((item) => (
-                  <article className="paper-card" key={`${item.provider}-${item.provider_id}`}>
-                    <h3>{item.title}</h3>
-                    <p className="meta">{item.provider} | score {Number(item.relevance_score).toFixed(3)}</p>
-                    {item.matched_chunk && <p className="meta">Matched chunk: {item.matched_chunk}</p>}
-                    <p>{item.relevance_summary}</p>
-                    <div className="paper-actions">
-                      {item.url && <a href={item.url} target="_blank" rel="noreferrer">Open</a>}
-                      <button onClick={() => savePaper(item)} className="primary">Save</button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            </section>
-          </>
-        )}
-
-        {mainTab === "review" && (
-          <>
-            <section className="panel">
-              <h2>Literature Review</h2>
-              <p className="section-note">Generate a draft literature review from papers you have saved for this topic.</p>
-              <div className="inline-actions">
-                <button className="primary" onClick={generateLiteratureReview} disabled={!selectedTopicId || reviewLoading}>
-                  {reviewLoading ? "Generating..." : "Generate Review"}
-                </button>
-                <button className="ghost" onClick={() => exportCitations("bibtex")} disabled={!selectedTopicId}>
-                  Export BibTeX
-                </button>
-                <button className="ghost" onClick={() => exportCitations("apa")} disabled={!selectedTopicId}>
-                  Export APA
-                </button>
-              </div>
-              <div className="alert" style={{ marginTop: 12 }}>
-                Saved papers: {readingItems.length} {reviewMeta ? `| Cached: ${reviewMeta.cached ? "yes" : "no"}` : ""}
-              </div>
-              <div className="review-box">
-                {reviewText ? <pre>{reviewText}</pre> : <p className="section-note">Click Generate Review to write a literature review from the current saved papers.</p>}
-              </div>
-            </section>
-
-            <section className="panel">
-              <h2>Saved Papers</h2>
-              <p className="section-note">These are the sources used for the literature review.</p>
-              <div className="card-grid">
-                {readingItems.map((item) => (
-                  <article className="paper-card" key={item.id}>
-                    <h3>{item.title}</h3>
-                    <p>{item.relevance_summary}</p>
-                    <textarea
-                      rows={3}
-                      placeholder="Write annotation"
-                      value={annotationsDraft[item.id] || ""}
-                      onChange={(e) =>
-                        setAnnotationsDraft((prev) => ({ ...prev, [item.id]: e.target.value }))
-                      }
-                    />
-                    <button className="primary" onClick={() => saveAnnotation(item.id)}>Save Annotation</button>
-                    {item.annotations?.length > 0 && (
-                      <ul>
-                        {item.annotations.map((a) => (
-                          <li key={a.id}>{a.note}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </article>
-                ))}
-              </div>
-            </section>
-          </>
-        )}
-
-        {me.is_admin && mainTab === "admin" && (
-          <section className="panel">
-            <h2>Admin Center</h2>
-            <p className="section-note">Manage user roles, access status, and account lifecycle.</p>
-            <div className="user-grid">
-              {users.map((u) => (
-                <article className="user-card" key={u.id}>
-                  <h3>{u.email}</h3>
-                  <input
-                    value={userDraft[u.id]?.full_name || ""}
-                    onChange={(e) =>
-                      setUserDraft((prev) => ({
-                        ...prev,
-                        [u.id]: { ...prev[u.id], full_name: e.target.value },
-                      }))
-                    }
-                  />
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!userDraft[u.id]?.is_admin}
-                      onChange={(e) =>
-                        setUserDraft((prev) => ({
-                          ...prev,
-                          [u.id]: { ...prev[u.id], is_admin: e.target.checked },
-                        }))
-                      }
-                    />
-                    Is admin
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!userDraft[u.id]?.is_active}
-                      onChange={(e) =>
-                        setUserDraft((prev) => ({
-                          ...prev,
-                          [u.id]: { ...prev[u.id], is_active: e.target.checked },
-                        }))
-                      }
-                    />
-                    Is active
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!confirmDelete[u.id]}
-                      onChange={(e) =>
-                        setConfirmDelete((prev) => ({ ...prev, [u.id]: e.target.checked }))
-                      }
-                    />
-                    Confirm delete
-                  </label>
-                  <div className="inline-actions">
-                    <button className="primary" onClick={() => updateUser(u.id)}>Update</button>
-                    <button className="danger" onClick={() => deleteUser(u.id)}>Delete</button>
+        {currentPage === "home" && (
+          <section className="hero-layout">
+            <div className="hero-frame">
+              <div className="hero-grid">
+                <div className="hero-left">
+                  <div className="hero-badge-row">
+                    <img src={bookLogo} alt="Research logo" className="hero-logo" />
+                    <p className="hero-kicker">Semantic research platform</p>
                   </div>
-                </article>
-              ))}
+
+                  <h2 className="hero-title">
+                    SEARCH <span>SMARTER</span> TO BUILD <span>BETTER</span> REVIEWS
+                  </h2>
+
+                  <p className="hero-copy">
+                    A clean workspace for creating topics, running semantic discovery, saving useful papers, and turning them into literature reviews.
+                  </p>
+
+                  <div className="hero-actions">
+                    <button className="button button-primary" onClick={() => setCurrentPage("research")}>Start Research</button>
+                    <button className="button button-secondary" onClick={() => setCurrentPage("topic")}>Manage Topics</button>
+                  </div>
+                </div>
+
+                <div className="hero-right">
+                  <div className="hero-visual">
+                    <div className="hero-visual-pattern" />
+                    <div className="hero-visual-card">
+                      <p className="hero-visual-label">Today</p>
+                      <strong>Semantic discovery</strong>
+                      <span>Topic-first research workflow</span>
+                    </div>
+                  </div>
+                  <div className="hero-note">
+                    <p>Use the Topic tab to add/delete topics before running research or generating a review.</p>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
         )}
-      </main>
+
+        {currentPage === "topic" && (
+          <section className="page-grid">
+            <div className="panel panel-tight">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">Topic</p>
+                  <h2>Manage your research topics</h2>
+                </div>
+              </div>
+              <div className="form-stack">
+                <input
+                  className="field"
+                  value={topicTitle}
+                  onChange={(e) => setTopicTitle(e.target.value)}
+                  placeholder="Topic title"
+                />
+                <textarea
+                  className="field field-textarea"
+                  value={topicDescription}
+                  onChange={(e) => setTopicDescription(e.target.value)}
+                  placeholder="Topic description"
+                  rows={4}
+                />
+                <div className="form-actions">
+                  <button className="button button-primary" onClick={createTopic}>Add topic</button>
+                </div>
+              </div>
+            </div>
+
+            <div className="panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">Library</p>
+                  <h2>Saved topics</h2>
+                </div>
+              </div>
+              <div className="topic-grid">
+                {topics.length === 0 ? (
+                  <div className="empty-state">No topics yet. Add your first topic to begin.</div>
+                ) : (
+                  topics.map((topic) => (
+                    <article key={topic.id} className={selectedTopicId === topic.id ? "topic-card topic-card-active" : "topic-card"}>
+                      <div className="topic-card-top">
+                        <h3>{topic.title}</h3>
+                        <button className="button button-danger button-small" onClick={() => deleteTopic(topic.id)}>Delete</button>
+                      </div>
+                      <p>{topic.description || "No description added."}</p>
+                      <div className="topic-card-actions">
+                        <button className="button button-secondary button-small" onClick={() => setSelectedTopicId(topic.id)}>Select</button>
+                      </div>
+                    </article>
+                  ))
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {currentPage === "research" && (
+          <section className="page-grid">
+            <div className="panel panel-tight">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">Research</p>
+                  <h2>Semantic search</h2>
+                </div>
+              </div>
+
+              {selectedTopic ? (
+                <>
+                  <p className="muted-line">Current topic: <strong>{selectedTopic.title}</strong></p>
+                  <div className="search-bar">
+                    <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Describe the research question" />
+                    <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
+                    <select className="field field-small" value={searchMode} onChange={(e) => setSearchMode(e.target.value)}>
+                      <option value="live">Live search</option>
+                      <option value="indexed">Indexed search</option>
+                    </select>
+                    <button className="button button-primary" onClick={runSearch} disabled={isSearching}>
+                      {isSearching ? "Searching..." : "Search"}
+                    </button>
+                  </div>
+                  <div className="search-hint">Semantic search is scoped to the selected topic and returns ranked papers.</div>
+                </>
+              ) : (
+                <div className="empty-state">Select a topic first, then search papers semantically.</div>
+              )}
+            </div>
+
+            <div className="panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">Results</p>
+                  <h2>Relevant papers</h2>
+                </div>
+              </div>
+              <div className="results-grid">
+                {results.length === 0 ? (
+                  <div className="empty-state">No results yet.</div>
+                ) : (
+                  results.map((item) => (
+                    <article key={`${item.provider}-${item.provider_id}`} className="paper-card">
+                      <p className="paper-meta">{item.provider} · Score {Number(item.relevance_score).toFixed(3)}</p>
+                      <h3>{item.title}</h3>
+                      <p>{item.relevance_summary}</p>
+                      <div className="paper-actions">
+                        {item.url && <a className="link" href={item.url} target="_blank" rel="noreferrer">Open</a>}
+                        <button className="button button-secondary button-small" onClick={() => savePaper(item)}>Save</button>
+                      </div>
+                    </article>
+                  ))
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {currentPage === "review" && (
+          <section className="page-grid">
+            <div className="panel panel-tight">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">Review</p>
+                  <h2>Literature review</h2>
+                </div>
+              </div>
+
+              {selectedTopic ? (
+                <>
+                  <p className="muted-line">Current topic: <strong>{selectedTopic.title}</strong></p>
+                  <div className="button-row">
+                    <button className="button button-primary" onClick={generateLiteratureReview} disabled={reviewLoading}>
+                      {reviewLoading ? "Generating..." : "Generate review"}
+                    </button>
+                    <button className="button button-secondary" onClick={() => exportCitations("bibtex")}>Export BibTeX</button>
+                    <button className="button button-secondary" onClick={() => exportCitations("apa")}>Export APA</button>
+                  </div>
+                  <div className="review-box">
+                    {reviewText ? <pre>{reviewText}</pre> : <p>Generate a review from the current topic's saved papers.</p>}
+                  </div>
+                </>
+              ) : (
+                <div className="empty-state">Select a topic first to generate a literature review.</div>
+              )}
+            </div>
+
+            <div className="panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">Saved papers</p>
+                  <h2>Annotations</h2>
+                </div>
+              </div>
+              <div className="results-grid">
+                {readingItems.length === 0 ? (
+                  <div className="empty-state">No saved papers yet.</div>
+                ) : (
+                  readingItems.map((item) => (
+                    <article key={item.id} className="paper-card">
+                      <h3>{item.title}</h3>
+                      <p>{item.relevance_summary}</p>
+                      <textarea
+                        className="field field-textarea"
+                        rows={3}
+                        placeholder="Add annotation"
+                        value={annotationsDraft[item.id] || ""}
+                        onChange={(e) => setAnnotationsDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                      />
+                      <button className="button button-secondary button-small" onClick={() => saveAnnotation(item.id)}>Save annotation</button>
+                      {item.annotations?.length > 0 && (
+                        <div className="annotation-list">
+                          {item.annotations.map((a) => (
+                            <p key={a.id} className="annotation-item">{a.note}</p>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  ))
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {currentPage === "contact" && (
+          <section className="page-grid">
+            <div className="panel panel-tight">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">Contact</p>
+                  <h2>Get in touch</h2>
+                </div>
+              </div>
+              <div className="contact-card">
+                <p>Questions about the research workflow or demo?</p>
+                <p>Email: support@research.local</p>
+                <p>GitHub: github.com/research-rag</p>
+              </div>
+            </div>
+          </section>
+        )}
+      </div>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-# Refactoring Summary: Production-Ready RAG System
+ # Refactoring Summary: Production-Ready RAG System
 
 ## What Changed
 
