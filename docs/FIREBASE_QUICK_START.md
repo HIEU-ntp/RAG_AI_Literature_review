@@ -78,10 +78,11 @@ Then:
 
 Once frontend is working:
 
-1. **Deploy to Vercel:**
+1. **Deploy to Firebase Hosting:**
    ```bash
    cd web
-   vercel deploy --prod --env-file .env.local
+   npm run build
+   npx firebase-tools deploy --only hosting --project project-121-495009
    ```
 
 2. **Update Backend** (see `FIREBASE_BACKEND_INTEGRATION.md`):
