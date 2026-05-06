@@ -1,0 +1,48 @@
+steps:
+  # Build the Docker image
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-t'
+      - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest'
+      - '-t'
+      - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:$SHORT_SHA'
+      - '.'
+    id: 'build-image'
+
+  # Push the Docker image to Artifact Registry
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest'
+    id: 'push-image'
+    waitFor: ['build-image']
+
+  # Deploy to Cloud Run
+  - name: 'gcr.io/cloud-builders/gke-deploy'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'deploy'
+      - 'research-rag'
+      - '--image=asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest'
+      - '--region=asia-southeast1'
+      - '--platform=managed'
+      - '--allow-unauthenticated'
+      - '--set-env-vars=OPENAI_API_KEY'
+      - '--set-secrets=OPENAI_API_KEY=openai-api-key:latest'
+      - '--service-account=760679907616-compute@developer.gserviceaccount.com'
+      - '--memory=2Gi'
+      - '--cpu=2'
+      - '--timeout=3600'
+      - '--project=$PROJECT_ID'
+    waitFor: ['push-image']
+
+images:
+  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest'
+  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:$SHORT_SHA'
+
+timeout: '3600s'
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: 'N1_HIGHCPU_8'
