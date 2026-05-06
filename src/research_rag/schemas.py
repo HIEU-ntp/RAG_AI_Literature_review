@@ -44,6 +44,7 @@ class SearchRequest(BaseModel):
     top_k: int = Field(default=10, ge=1, le=50)
     search_mode: str = Field(default="indexed", pattern="^(indexed|live)$")
     use_personalization: bool = Field(default=True, description="Whether to apply user profile personalization")
+    excluded_keywords: list[str] = Field(default_factory=list, description="Keyword filters to ignore for this search")
 
 
 class UserProfileResponse(BaseModel):

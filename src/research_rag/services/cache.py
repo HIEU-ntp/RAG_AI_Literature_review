@@ -83,25 +83,27 @@ def get_cached_query_embedding(query: str) -> Optional[list[float]]:
 def cache_search_results(
     query: str,
     user_id: Optional[int],
+    topic_id: Optional[int],
     results: list[dict],
     ttl_seconds: int = 900,
 ) -> None:
     """
     Cache search results.
-    Key includes user_id to separate user-personalized results.
+    Key includes user_id and topic_id to separate per-topic personalized results.
     """
-    cache_key = f"search:{user_id}:{_hash_key(query)}"
+    cache_key = f"search:{user_id}:{topic_id}:{_hash_key(query)}"
     _cache.set(cache_key, results, ttl_seconds=ttl_seconds)
 
 
 def cache_live_search_results(
     query: str,
     user_id: Optional[int],
+    topic_id: Optional[int],
     results: list[dict],
     ttl_seconds: int = 900,
 ) -> None:
     """Cache live search results separately from indexed search results."""
-    cache_key = f"live_search:{user_id}:{_hash_key(query)}"
+    cache_key = f"live_search:{user_id}:{topic_id}:{_hash_key(query)}"
     _cache.set(cache_key, results, ttl_seconds=ttl_seconds)
 
 
@@ -116,18 +118,18 @@ def get_cached_literature_review(cache_key: str) -> Optional[str]:
 
 
 def get_cached_search_results(
-    query: str, user_id: Optional[int] = None
+    query: str, user_id: Optional[int] = None, topic_id: Optional[int] = None
 ) -> Optional[list[dict]]:
     """Retrieve cached search results."""
-    cache_key = f"search:{user_id}:{_hash_key(query)}"
+    cache_key = f"search:{user_id}:{topic_id}:{_hash_key(query)}"
     return _cache.get(cache_key)
 
 
 def get_cached_live_search_results(
-    query: str, user_id: Optional[int] = None
+    query: str, user_id: Optional[int] = None, topic_id: Optional[int] = None
 ) -> Optional[list[dict]]:
     """Retrieve cached live search results."""
-    cache_key = f"live_search:{user_id}:{_hash_key(query)}"
+    cache_key = f"live_search:{user_id}:{topic_id}:{_hash_key(query)}"
     return _cache.get(cache_key)
 
 

@@ -35,6 +35,26 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
+def _normalize_keyword(keyword: str) -> str:
+    return keyword.strip().lower()
+
+
+def _load_json_list(raw_value: str | None) -> list[str]:
+    try:
+        value = json.loads(raw_value or "[]")
+    except Exception:
+        return []
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip().lower() for item in value if str(item).strip()]
+
+
+def _blocked_keywords(profile: UserProfile | None) -> set[str]:
+    if not profile:
+        return set()
+    return set(_load_json_list(profile.blocked_keywords_json))
+
+
 def log_user_event(
     db: Session,
     *,
@@ -59,28 +79,32 @@ def log_user_event(
     )
 
 
-def rebuild_user_profile(db: Session, user_id: int) -> dict:
+def rebuild_user_profile(db: Session, user_id: int, topic_id: int) -> dict:
+    """Rebuild user profile for a specific topic from search history, saves, and annotations."""
     keyword_scores = defaultdict(float)
+    profile = db.query(UserProfile).filter(
+        UserProfile.user_id == user_id,
+        UserProfile.topic_id == topic_id
+    ).first()
+    blocked_keywords = _blocked_keywords(profile)
 
-    topics = db.query(ResearchTopic.id).filter(ResearchTopic.user_id == user_id).all()
-    topic_ids = [t[0] for t in topics]
+    # Get searches for this specific topic only
+    searches = (
+        db.query(SearchLog)
+        .filter(SearchLog.topic_id == topic_id)
+        .order_by(SearchLog.created_at.desc())
+        .limit(200)
+        .all()
+    )
+    for s in searches:
+        for tok in _tokenize(s.query):
+            keyword_scores[tok] += EVENT_WEIGHT["search"]
 
-    if topic_ids:
-        searches = (
-            db.query(SearchLog)
-            .filter(SearchLog.topic_id.in_(topic_ids))
-            .order_by(SearchLog.created_at.desc())
-            .limit(200)
-            .all()
-        )
-        for s in searches:
-            for tok in _tokenize(s.query):
-                keyword_scores[tok] += EVENT_WEIGHT["search"]
-
+    # Get reading list items for this specific topic only
     items = (
         db.query(ReadingListItem, Paper)
         .join(Paper, ReadingListItem.paper_id == Paper.id)
-        .filter(ReadingListItem.user_id == user_id)
+        .filter(ReadingListItem.user_id == user_id, ReadingListItem.topic_id == topic_id)
         .order_by(ReadingListItem.created_at.desc())
         .limit(100)
         .all()
@@ -111,12 +135,14 @@ def rebuild_user_profile(db: Session, user_id: int) -> dict:
                     agg[i] += vec[i] * w
             profile_embedding = [v / total_w for v in agg]
 
+    for keyword in blocked_keywords:
+        keyword_scores.pop(keyword, None)
+
     top_keywords = sorted(keyword_scores.items(), key=lambda x: x[1], reverse=True)[:50]
     keyword_profile = {k: float(v) for k, v in top_keywords}
 
-    profile = db.query(UserProfile).filter(UserProfile.user_id == user_id).first()
     if not profile:
-        profile = UserProfile(user_id=user_id)
+        profile = UserProfile(user_id=user_id, topic_id=topic_id)
         db.add(profile)
 
     profile.keyword_profile_json = json.dumps(keyword_profile)
@@ -129,22 +155,49 @@ def rebuild_user_profile(db: Session, user_id: int) -> dict:
     }
 
 
-def load_user_profile(db: Session, user_id: int) -> dict:
-    profile = db.query(UserProfile).filter(UserProfile.user_id == user_id).first()
+def load_user_profile(db: Session, user_id: int, topic_id: int) -> dict:
+    profile = db.query(UserProfile).filter(
+        UserProfile.user_id == user_id,
+        UserProfile.topic_id == topic_id
+    ).first()
     if not profile:
         return {"keywords": {}, "embedding": []}
     try:
         keywords = json.loads(profile.keyword_profile_json or "{}")
     except Exception:
         keywords = {}
+    blocked_keywords = _blocked_keywords(profile)
     try:
         embedding = json.loads(profile.embedding_profile_json or "[]")
     except Exception:
         embedding = []
     return {
-        "keywords": keywords if isinstance(keywords, dict) else {},
+        "keywords": {
+            keyword: weight
+            for keyword, weight in keywords.items()
+            if isinstance(keywords, dict) and _normalize_keyword(keyword) not in blocked_keywords
+        } if isinstance(keywords, dict) else {},
         "embedding": embedding if isinstance(embedding, list) else [],
     }
+
+
+def block_profile_keyword(db: Session, user_id: int, topic_id: int, keyword: str) -> dict:
+    profile = db.query(UserProfile).filter(
+        UserProfile.user_id == user_id,
+        UserProfile.topic_id == topic_id
+    ).first()
+    if not profile:
+        profile = UserProfile(user_id=user_id, topic_id=topic_id)
+        db.add(profile)
+        db.flush()
+
+    blocked_keywords = _blocked_keywords(profile)
+    normalized = _normalize_keyword(keyword)
+    if normalized:
+        blocked_keywords.add(normalized)
+    profile.blocked_keywords_json = json.dumps(sorted(blocked_keywords))
+    db.flush()
+    return rebuild_user_profile(db, user_id, topic_id)
 
 
 def personalize_ranked_results(ranked: list[dict], profile: dict) -> list[dict]:

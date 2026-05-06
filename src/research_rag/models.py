@@ -100,11 +100,16 @@ class UserEvent(Base):
 
 class UserProfile(Base):
     __tablename__ = "user_profiles"
+    __table_args__ = (
+        UniqueConstraint("user_id", "topic_id", name="uq_user_topic_profile"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
     keyword_profile_json: Mapped[str] = mapped_column(Text, default="{}")
     embedding_profile_json: Mapped[str] = mapped_column(Text, default="[]")
+    blocked_keywords_json: Mapped[str] = mapped_column(Text, default="[]")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user: Mapped[User] = relationship(back_populates="profile")

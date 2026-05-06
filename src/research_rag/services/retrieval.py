@@ -23,12 +23,13 @@ def rag_search(
     top_k: int = 10,
     user_profile: dict | None = None,
     user_id: int | None = None,
+    topic_id: int | None = None,
 ) -> list[dict]:
     """
     Production-ready search: embed query, search Qdrant, optionally rerank.
     
     Flow:
-    1. Check cache for search results (personalized by user_id + query)
+    1. Check cache for search results (personalized by user_id + topic_id + query)
     2. If cache miss: check cache for query embedding
     3. If embedding cache miss: embed query and cache
     4. Search Qdrant with embedding
@@ -42,13 +43,14 @@ def rag_search(
         top_k: Number of results to return
         user_profile: User profile dict for personalization
         user_id: User ID for result caching
+        topic_id: Topic ID for per-topic result caching and personalization
     
     Returns:
         List of result dicts with relevance_score, no summaries
     """
     
-    # Check for cached search results (personalized by user)
-    cached = get_cached_search_results(query, user_id)
+    # Check for cached search results (personalized by user and topic)
+    cached = get_cached_search_results(query, user_id, topic_id)
     if cached is not None:
         logger.debug(f"Cache hit for search: {query[:50]}...")
         return cached[:top_k]
@@ -93,7 +95,7 @@ def rag_search(
     
     # Cache results for future requests
     if results:
-        cache_search_results(query, user_id, results, ttl_seconds=900)  # 15 min TTL
+        cache_search_results(query, user_id, topic_id, results, ttl_seconds=900)  # 15 min TTL
     
     logger.info(f"Search '{query[:50]}...' returned {len(results)} results")
     for i, r in enumerate(results[:3]):  # Log top 3

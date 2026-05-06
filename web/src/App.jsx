@@ -61,6 +61,7 @@ export default function App() {
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewMeta, setReviewMeta] = useState(null);
   const [annotationsDraft, setAnnotationsDraft] = useState({});
+  const [excludedKeywordsByTopic, setExcludedKeywordsByTopic] = useState({});
 
   const [users, setUsers] = useState([]);
   const [userDraft, setUserDraft] = useState({});
@@ -79,6 +80,8 @@ export default function App() {
     () => topics.find((t) => t.id === selectedTopicId) || null,
     [topics, selectedTopicId]
   );
+
+  const excludedKeywords = selectedTopicId ? excludedKeywordsByTopic[selectedTopicId] || [] : [];
 
   useEffect(() => {
     if (!user) {
@@ -120,16 +123,57 @@ export default function App() {
   }, [token, me?.is_admin]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || !selectedTopicId) return;
     refreshUserProfile();
-  }, [token]);
+  }, [token, selectedTopicId]);
 
   async function refreshUserProfile() {
     try {
-      const profile = await api("/user-profile", "GET", token);
+      const profile = await api("/user-profile", "GET", token, null, {
+        topic_id: selectedTopicId,
+      });
       setUserProfile(profile);
     } catch (e) {
       console.error("Failed to load user profile:", e.message);
+    }
+  }
+
+  function toggleExcludedKeyword(keyword) {
+    if (!selectedTopicId) return;
+    setExcludedKeywordsByTopic((prev) => {
+      const current = prev[selectedTopicId] || [];
+      const normalized = keyword.trim().toLowerCase();
+      const next = current.some((item) => item.trim().toLowerCase() === normalized)
+        ? current.filter((item) => item.trim().toLowerCase() !== normalized)
+        : [...current, keyword];
+      return {
+        ...prev,
+        [selectedTopicId]: next,
+      };
+    });
+  }
+
+  async function deleteKeywordPermanently(keyword) {
+    if (!selectedTopicId) return;
+    try {
+      setIsLoading(true);
+      setLoadingMessage("Deleting keyword...");
+      await api(`/user-profile/keywords/${encodeURIComponent(keyword)}`, "DELETE", token, null, {
+        topic_id: selectedTopicId,
+      });
+      setExcludedKeywordsByTopic((prev) => ({
+        ...prev,
+        [selectedTopicId]: (prev[selectedTopicId] || []).filter(
+          (item) => item.trim().toLowerCase() !== keyword.trim().toLowerCase()
+        ),
+      }));
+      setNotice(`Deleted keyword ${keyword} permanently`);
+      await refreshUserProfile();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setIsLoading(false);
+      setLoadingMessage("");
     }
   }
 
@@ -293,6 +337,7 @@ export default function App() {
         top_k: Number(topK),
         search_mode: "live",
         use_personalization: usePersonalization,
+        excluded_keywords: excludedKeywords,
       });
       setResults(data.results || []);
     } catch (e) {
@@ -580,26 +625,89 @@ export default function App() {
                       <div>
                         <div style={{ marginBottom: "0.75rem" }}>
                           <strong>Keywords:</strong> 
+                          <span style={{ color: "#777", marginLeft: "0.5rem" }}>
+                            Click a keyword to exclude it from the next search, or use del to delete it permanently.
+                          </span>
                           {Object.keys(userProfile.keywords).length > 0 ? (
                             <div style={{ marginTop: "0.5rem", display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
                               {Object.entries(userProfile.keywords)
                                 .slice(0, 10)
                                 .map(([keyword, weight]) => (
-                                  <span key={keyword} className="keyword-tag" style={{ 
-                                    display: "inline-block", 
-                                    padding: "0.25rem 0.75rem", 
-                                    backgroundColor: "#e0e0e0", 
-                                    borderRadius: "20px",
-                                    fontSize: "0.85rem"
-                                  }}>
-                                    {keyword} ({Number(weight).toFixed(2)})
-                                  </span>
+                                  <div key={keyword} style={{ display: "inline-flex", alignItems: "stretch" }}>
+                                    <button
+                                      type="button"
+                                      className="keyword-tag"
+                                      onClick={() => toggleExcludedKeyword(keyword)}
+                                      title="Remove this keyword from the next search"
+                                      style={{
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "0.5rem",
+                                        padding: "0.25rem 0.75rem",
+                                        backgroundColor: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase())
+                                          ? "#d6e4ff"
+                                          : "#e0e0e0",
+                                        border: "1px solid #c7c7c7",
+                                        borderRight: "none",
+                                        borderRadius: "20px 0 0 20px",
+                                        fontSize: "0.85rem",
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      <span>{keyword} ({Number(weight).toFixed(2)})</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => deleteKeywordPermanently(keyword)}
+                                      title="Delete keyword permanently"
+                                      style={{
+                                        padding: "0.25rem 0.6rem",
+                                        backgroundColor: "#f8d7da",
+                                        border: "1px solid #c7c7c7",
+                                        borderRadius: "0 20px 20px 0",
+                                        fontSize: "0.8rem",
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      del
+                                    </button>
+                                  </div>
                                 ))}
                             </div>
                           ) : (
                             <span style={{ color: "#999", marginLeft: "0.5rem" }}>No keywords yet</span>
                           )}
                         </div>
+                        {excludedKeywords.length > 0 ? (
+                          <div style={{ marginBottom: "0.75rem" }}>
+                            <strong>Excluded for search:</strong>
+                            <div style={{ marginTop: "0.5rem", display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                              {excludedKeywords.map((keyword) => (
+                                <button
+                                  key={keyword}
+                                  type="button"
+                                  className="keyword-tag"
+                                  onClick={() => toggleExcludedKeyword(keyword)}
+                                  title="Restore this keyword"
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "0.5rem",
+                                    padding: "0.25rem 0.75rem",
+                                    backgroundColor: "#fff3cd",
+                                    border: "1px solid #f1d38d",
+                                    borderRadius: "20px",
+                                    fontSize: "0.85rem",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  <span>{keyword}</span>
+                                  <span aria-hidden="true">x</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
                         <div style={{ marginBottom: "0.75rem" }}>
                           <strong>Embedding:</strong> {userProfile.embedding.length > 0 ? `${userProfile.embedding.length}-dim vector` : "Not available"}
                         </div>

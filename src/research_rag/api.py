@@ -1,5 +1,8 @@
+import json
+import sys
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from .auth import create_access_token, hash_password, verify_password
@@ -38,7 +41,7 @@ from .schemas import (
 from .services.citations import to_apa, to_bibtex
 from .services.literature_review import build_saved_paper_review
 from .services.live_retrieval import live_rag_search
-from .services.personalization import load_user_profile, log_user_event, rebuild_user_profile
+from .services.personalization import block_profile_keyword, load_user_profile, log_user_event, rebuild_user_profile
 from .services.retrieval import rag_search
 from .clients.openai_client import summarize_relevance
 from .settings import settings
@@ -53,12 +56,25 @@ app.add_middleware(
 )
 
 
+def _ensure_user_profile_blocked_keywords_column() -> None:
+    engine = get_engine()
+    inspector = inspect(engine)
+    if "user_profiles" not in inspector.get_table_names():
+        return
+    column_names = {column["name"] for column in inspector.get_columns("user_profiles")}
+    if "blocked_keywords_json" in column_names:
+        return
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE user_profiles ADD COLUMN blocked_keywords_json TEXT NOT NULL DEFAULT '[]'"))
+
+
 @app.on_event("startup")
 async def startup_event():
     """Initialize DB schema on first startup"""
     try:
         init_engine()
         Base.metadata.create_all(bind=get_engine())
+        _ensure_user_profile_blocked_keywords_column()
     except Exception as e:
         print(f"Warning: DB initialization during startup: {e}")
 
@@ -118,10 +134,26 @@ def auth_me(current_user: User = Depends(get_current_user)) -> MeResponse:
 
 @app.get("/user-profile", response_model=UserProfileResponse)
 def get_user_profile(
+    topic_id: int = Query(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> UserProfileResponse:
-    user_profile = load_user_profile(db, current_user.id)
+    user_profile = load_user_profile(db, current_user.id, topic_id)
+    return UserProfileResponse(
+        keywords=user_profile.get("keywords", {}),
+        embedding=user_profile.get("embedding", []),
+    )
+
+
+@app.delete("/user-profile/keywords/{keyword}", response_model=UserProfileResponse)
+def delete_user_profile_keyword(
+    keyword: str,
+    topic_id: int = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> UserProfileResponse:
+    user_profile = block_profile_keyword(db, current_user.id, topic_id, keyword)
+    db.commit()
     return UserProfileResponse(
         keywords=user_profile.get("keywords", {}),
         embedding=user_profile.get("embedding", []),
@@ -388,9 +420,20 @@ def search_topic(
     )
     db.commit()
 
-    rebuild_user_profile(db, current_user.id)
+    rebuild_user_profile(db, current_user.id, topic.id)
     db.commit()
-    user_profile = load_user_profile(db, current_user.id) if payload.use_personalization else None
+    user_profile = load_user_profile(db, current_user.id, topic.id) if payload.use_personalization else None
+    if user_profile and payload.excluded_keywords:
+        excluded = {keyword.strip().lower() for keyword in payload.excluded_keywords if keyword and keyword.strip()}
+        if excluded:
+            user_profile = {
+                "keywords": {
+                    keyword: weight
+                    for keyword, weight in (user_profile.get("keywords") or {}).items()
+                    if keyword.strip().lower() not in excluded
+                },
+                "embedding": user_profile.get("embedding") or [],
+            }
 
     if payload.search_mode == "live":
         results = live_rag_search(
@@ -399,6 +442,7 @@ def search_topic(
             top_k=payload.top_k,
             user_profile=user_profile,
             user_id=current_user.id,
+            topic_id=topic.id,
         )
     else:
         results = rag_search(
@@ -406,7 +450,8 @@ def search_topic(
             topic_description=topic.description,
             top_k=payload.top_k,
             user_profile=user_profile,
-            user_id=current_user.id,  # Pass user_id for caching personalized results
+            user_id=current_user.id,
+            topic_id=topic.id,
         )
 
     # Build response with safe defaults for optional fields
@@ -522,7 +567,7 @@ def save_to_reading_list(
     )
 
     db.commit()
-    rebuild_user_profile(db, current_user.id)
+    rebuild_user_profile(db, current_user.id, payload.topic_id)
     db.commit()
     db.refresh(item)
     db.refresh(paper)
@@ -612,7 +657,7 @@ def add_annotation(
         event_type="annotation",
     )
     db.commit()
-    rebuild_user_profile(db, current_user.id)
+    rebuild_user_profile(db, current_user.id, item.topic_id)
     db.commit()
     db.refresh(ann)
     return AnnotationResponse(id=ann.id, note=ann.note, created_at=ann.created_at)

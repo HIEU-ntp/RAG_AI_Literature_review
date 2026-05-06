@@ -96,12 +96,13 @@ def live_rag_search(
     top_k: int = 10,
     user_profile: dict | None = None,
     user_id: int | None = None,
+    topic_id: int | None = None,
     source_limit: int | None = None,
 ) -> list[dict]:
     """Search fresh papers from Semantic Scholar and arXiv using chunk ranking."""
 
     cache_query = _build_candidate_query(query, topic_description)
-    cached = get_cached_live_search_results(cache_query, user_id)
+    cached = get_cached_live_search_results(cache_query, user_id, topic_id)
     if cached is not None:
         logger.debug(f"Live search cache hit for: {query[:50]}...")
         return cached[:top_k]
@@ -168,7 +169,7 @@ def live_rag_search(
     results = ranked[:top_k]
 
     if results:
-        cache_live_search_results(cache_query, user_id, results, ttl_seconds=900)
+        cache_live_search_results(cache_query, user_id, topic_id, results, ttl_seconds=900)
 
     logger.info(f"Live search '{query[:50]}...' returned {len(results)} results from {len(candidates)} candidates")
     return results
