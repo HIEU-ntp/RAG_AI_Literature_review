@@ -33,6 +33,7 @@ from .schemas import (
     SearchResponse,
     TopicCreateRequest,
     TopicResponse,
+    UserProfileResponse,
 )
 from .services.citations import to_apa, to_bibtex
 from .services.literature_review import build_saved_paper_review
@@ -112,6 +113,18 @@ def auth_me(current_user: User = Depends(get_current_user)) -> MeResponse:
         full_name=current_user.full_name,
         is_admin=current_user.is_admin,
         is_active=current_user.is_active,
+    )
+
+
+@app.get("/user-profile", response_model=UserProfileResponse)
+def get_user_profile(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> UserProfileResponse:
+    user_profile = load_user_profile(db, current_user.id)
+    return UserProfileResponse(
+        keywords=user_profile.get("keywords", {}),
+        embedding=user_profile.get("embedding", []),
     )
 
 
@@ -377,7 +390,7 @@ def search_topic(
 
     rebuild_user_profile(db, current_user.id)
     db.commit()
-    user_profile = load_user_profile(db, current_user.id)
+    user_profile = load_user_profile(db, current_user.id) if payload.use_personalization else None
 
     if payload.search_mode == "live":
         results = live_rag_search(

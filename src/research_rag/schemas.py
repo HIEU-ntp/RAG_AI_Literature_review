@@ -43,6 +43,12 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=5)
     top_k: int = Field(default=10, ge=1, le=50)
     search_mode: str = Field(default="indexed", pattern="^(indexed|live)$")
+    use_personalization: bool = Field(default=True, description="Whether to apply user profile personalization")
+
+
+class UserProfileResponse(BaseModel):
+    keywords: dict[str, float]
+    embedding: list[float]
 
 
 class PaperResult(BaseModel):

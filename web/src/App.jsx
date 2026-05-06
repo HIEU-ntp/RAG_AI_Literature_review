@@ -72,6 +72,9 @@ export default function App() {
   const [editingTopicTitle, setEditingTopicTitle] = useState("");
   const [editingTopicDescription, setEditingTopicDescription] = useState("");
 
+  const [userProfile, setUserProfile] = useState(null);
+  const [usePersonalization, setUsePersonalization] = useState(true);
+
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
     [topics, selectedTopicId]
@@ -115,6 +118,20 @@ export default function App() {
     if (!token || !me?.is_admin) return;
     refreshUsers();
   }, [token, me?.is_admin]);
+
+  useEffect(() => {
+    if (!token) return;
+    refreshUserProfile();
+  }, [token]);
+
+  async function refreshUserProfile() {
+    try {
+      const profile = await api("/user-profile", "GET", token);
+      setUserProfile(profile);
+    } catch (e) {
+      console.error("Failed to load user profile:", e.message);
+    }
+  }
 
   async function refreshTopics() {
     try {
@@ -275,6 +292,7 @@ export default function App() {
         query,
         top_k: Number(topK),
         search_mode: "live",
+        use_personalization: usePersonalization,
       });
       setResults(data.results || []);
     } catch (e) {
@@ -555,6 +573,54 @@ export default function App() {
               {selectedTopic ? (
                 <>
                   <p className="muted-line">Current topic: <strong>{selectedTopic.title}</strong></p>
+                  
+                  <div className="filter-section" style={{ marginBottom: "1.5rem", padding: "1rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
+                    <h4 style={{ marginTop: 0, marginBottom: "0.75rem" }}>Active Filters</h4>
+                    {userProfile ? (
+                      <div>
+                        <div style={{ marginBottom: "0.75rem" }}>
+                          <strong>Keywords:</strong> 
+                          {Object.keys(userProfile.keywords).length > 0 ? (
+                            <div style={{ marginTop: "0.5rem", display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                              {Object.entries(userProfile.keywords)
+                                .slice(0, 10)
+                                .map(([keyword, weight]) => (
+                                  <span key={keyword} className="keyword-tag" style={{ 
+                                    display: "inline-block", 
+                                    padding: "0.25rem 0.75rem", 
+                                    backgroundColor: "#e0e0e0", 
+                                    borderRadius: "20px",
+                                    fontSize: "0.85rem"
+                                  }}>
+                                    {keyword} ({Number(weight).toFixed(2)})
+                                  </span>
+                                ))}
+                            </div>
+                          ) : (
+                            <span style={{ color: "#999", marginLeft: "0.5rem" }}>No keywords yet</span>
+                          )}
+                        </div>
+                        <div style={{ marginBottom: "0.75rem" }}>
+                          <strong>Embedding:</strong> {userProfile.embedding.length > 0 ? `${userProfile.embedding.length}-dim vector` : "Not available"}
+                        </div>
+                      </div>
+                    ) : (
+                      <span style={{ color: "#999" }}>Loading profile...</span>
+                    )}
+                    <div style={{ marginTop: "1rem", display: "flex", alignItems: "center", gap: "0.75rem" }}>
+                      <input 
+                        type="checkbox" 
+                        id="use-personalization" 
+                        checked={usePersonalization} 
+                        onChange={(e) => setUsePersonalization(e.target.checked)}
+                        style={{ cursor: "pointer" }}
+                      />
+                      <label htmlFor="use-personalization" style={{ cursor: "pointer", margin: 0 }}>
+                        Use personalization for search ranking
+                      </label>
+                    </div>
+                  </div>
+
                   <div className="search-bar">
                     <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Describe the research question" />
                     <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
