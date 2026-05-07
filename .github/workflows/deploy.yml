@@ -7,6 +7,7 @@ on:
     branches: [ main ]
 
 env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   PROJECT_ID: project-121-495009
   REGION: asia-southeast1
   REGISTRY_HOSTNAME: asia-southeast1-docker.pkg.dev
@@ -27,25 +28,7 @@ jobs:
     steps:
       # ========== Checkout code ==========
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      # ========== Validate GCP auth secrets ==========
-      - name: Validate GCP auth configuration
-        env:
-          WIF_PROVIDER: ${{ env.WIF_PROVIDER }}
-          WIF_SERVICE_ACCOUNT: ${{ env.WIF_SERVICE_ACCOUNT }}
-          GCP_SA_KEY: ${{ env.GCP_SA_KEY }}
-        run: |
-          if [[ -n "$WIF_PROVIDER" && -n "$WIF_SERVICE_ACCOUNT" ]]; then
-            echo "Using Workload Identity Federation for GCP auth."
-          elif [[ -n "$GCP_SA_KEY" ]]; then
-            echo "Using Service Account JSON key for GCP auth."
-          else
-            echo "Missing auth secrets. Configure either:"
-            echo "1) WIF_PROVIDER + WIF_SERVICE_ACCOUNT, or"
-            echo "2) GCP_SA_KEY"
-            exit 1
-          fi
+        uses: actions/checkout@v5
 
       # ========== Authenticate with Google Cloud (WIF) ==========
       - name: Authenticate to Google Cloud (WIF)
@@ -65,6 +48,20 @@ jobs:
       # ========== Set up Cloud SDK ==========
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@v2
+
+      # ========== Validate effective GCP auth ==========
+      - name: Validate effective GCP auth
+        run: |
+          ACTIVE_ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' | head -n 1)"
+          if [[ -n "$ACTIVE_ACCOUNT" ]]; then
+            echo "Authenticated as: $ACTIVE_ACCOUNT"
+          else
+            echo "No active GCP credentials found. Configure one of:"
+            echo "1) WIF_PROVIDER + WIF_SERVICE_ACCOUNT"
+            echo "2) GCP_SA_KEY"
+            echo "3) Pre-authenticate gcloud on this self-hosted runner"
+            exit 1
+          fi
 
       # ========== Configure Docker for Artifact Registry ==========
       - name: Configure Docker for Artifact Registry
@@ -101,7 +98,7 @@ jobs:
 
       # ========== Setup Node.js for Frontend ==========
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '18'
           cache: 'npm'
