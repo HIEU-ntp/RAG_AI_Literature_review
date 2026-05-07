@@ -1,0 +1,98 @@
+name: Deploy Backend & Frontend
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  PROJECT_ID: project-121-495009
+  REGION: asia-southeast1
+  REGISTRY_HOSTNAME: asia-southeast1-docker.pkg.dev
+  IMAGE_NAME: research-rag
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    steps:
+      # ========== Checkout code ==========
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # ========== Authenticate with Google Cloud ==========
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+          service_account: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+
+      # ========== Set up Cloud SDK ==========
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      # ========== Configure Docker for Artifact Registry ==========
+      - name: Configure Docker for Artifact Registry
+        run: |
+          gcloud auth configure-docker ${{ env.REGISTRY_HOSTNAME }}
+
+      # ========== Build Backend Docker image ==========
+      - name: Build Backend Docker image
+        run: |
+          docker build \
+            -t ${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/cloud-run-repo/${{ env.IMAGE_NAME }}:latest \
+            -t ${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/cloud-run-repo/${{ env.IMAGE_NAME }}:${{ github.sha }} \
+            .
+
+      # ========== Push Backend image ==========
+      - name: Push Backend image to Artifact Registry
+        run: |
+          docker push ${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/cloud-run-repo/${{ env.IMAGE_NAME }}:latest
+          docker push ${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/cloud-run-repo/${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      # ========== Deploy Backend to Cloud Run ==========
+      - name: Deploy Backend to Cloud Run
+        run: |
+          gcloud run deploy ${{ env.IMAGE_NAME }} \
+            --region=${{ env.REGION }} \
+            --image=${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/cloud-run-repo/${{ env.IMAGE_NAME }}:latest \
+            --platform=managed \
+            --allow-unauthenticated \
+            --set-env-vars=OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }} \
+            --memory=2Gi \
+            --cpu=2 \
+            --timeout=3600 \
+            --project=${{ env.PROJECT_ID }}
+
+      # ========== Setup Node.js for Frontend ==========
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: 'web/package-lock.json'
+
+      # ========== Install Frontend dependencies ==========
+      - name: Install Frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      # ========== Build Frontend ==========
+      - name: Build Frontend
+        working-directory: web
+        run: npm run build
+
+      # ========== Deploy Frontend to Firebase Hosting ==========
+      - name: Deploy Frontend to Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          channelId: live
+          projectId: ${{ env.PROJECT_ID }}
+          entryPoint: web

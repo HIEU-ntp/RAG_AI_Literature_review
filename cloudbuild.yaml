@@ -1,5 +1,5 @@
 steps:
-  # Build the Docker image
+  # ========== BACKEND: Build Docker image ==========
   - name: 'gcr.io/cloud-builders/docker'
     args:
       - 'build'
@@ -8,17 +8,17 @@ steps:
       - '-t'
       - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:$SHORT_SHA'
       - '.'
-    id: 'build-image'
+    id: 'build-backend'
 
-  # Push the Docker image to Artifact Registry
+  # ========== BACKEND: Push Docker image to Artifact Registry ==========
   - name: 'gcr.io/cloud-builders/docker'
     args:
       - 'push'
       - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest'
-    id: 'push-image'
-    waitFor: ['build-image']
+    id: 'push-backend'
+    waitFor: ['build-backend']
 
-  # Deploy to Cloud Run
+  # ========== BACKEND: Deploy to Cloud Run ==========
   - name: 'gcr.io/cloud-builders/gke-deploy'
     entrypoint: gcloud
     args:
@@ -36,7 +36,28 @@ steps:
       - '--cpu=2'
       - '--timeout=3600'
       - '--project=$PROJECT_ID'
-    waitFor: ['push-image']
+    id: 'deploy-backend'
+    waitFor: ['push-backend']
+
+  # ========== FRONTEND: Install Node dependencies ==========
+  - name: 'node:18'
+    args: ['npm', 'ci']
+    dir: 'web'
+    id: 'install-frontend-deps'
+
+  # ========== FRONTEND: Build ==========
+  - name: 'node:18'
+    args: ['npm', 'run', 'build']
+    dir: 'web'
+    id: 'build-frontend'
+    waitFor: ['install-frontend-deps']
+
+  # ========== FRONTEND: Deploy to Firebase Hosting ==========
+  - name: 'gcr.io/cloud-builders/firebase'
+    args: ['deploy', '--only=hosting', '--project=$PROJECT_ID']
+    dir: 'web'
+    id: 'deploy-frontend'
+    waitFor: ['build-frontend', 'deploy-backend']
 
 images:
   - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest'
@@ -46,3 +67,7 @@ timeout: '3600s'
 options:
   logging: CLOUD_LOGGING_ONLY
   machineType: 'N1_HIGHCPU_8'
+  
+# Substitution variables
+substitutions:
+  _FIREBASE_PROJECT: '${PROJECT_ID}'
