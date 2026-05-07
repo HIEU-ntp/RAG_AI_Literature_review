@@ -15,6 +15,7 @@ env:
 jobs:
   build-and-deploy:
     runs-on: [self-hosted, Linux, X64, phoenix-runner]
+    if: github.event_name == 'push'
     
     permissions:
       contents: 'read'
@@ -25,12 +26,38 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # ========== Authenticate with Google Cloud ==========
-      - name: Authenticate to Google Cloud
+      # ========== Validate GCP auth secrets ==========
+      - name: Validate GCP auth configuration
+        env:
+          WIF_PROVIDER: ${{ secrets.WIF_PROVIDER }}
+          WIF_SERVICE_ACCOUNT: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: |
+          if [[ -n "$WIF_PROVIDER" && -n "$WIF_SERVICE_ACCOUNT" ]]; then
+            echo "Using Workload Identity Federation for GCP auth."
+          elif [[ -n "$GCP_SA_KEY" ]]; then
+            echo "Using Service Account JSON key for GCP auth."
+          else
+            echo "Missing auth secrets. Configure either:"
+            echo "1) WIF_PROVIDER + WIF_SERVICE_ACCOUNT, or"
+            echo "2) GCP_SA_KEY"
+            exit 1
+          fi
+
+      # ========== Authenticate with Google Cloud (WIF) ==========
+      - name: Authenticate to Google Cloud (WIF)
+        if: ${{ secrets.WIF_PROVIDER != '' && secrets.WIF_SERVICE_ACCOUNT != '' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
           service_account: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+
+      # ========== Authenticate with Google Cloud (Service Account Key) ==========
+      - name: Authenticate to Google Cloud (SA Key)
+        if: ${{ !(secrets.WIF_PROVIDER != '' && secrets.WIF_SERVICE_ACCOUNT != '') && secrets.GCP_SA_KEY != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
 
       # ========== Set up Cloud SDK ==========
       - name: Set up Cloud SDK
