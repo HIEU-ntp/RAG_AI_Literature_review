@@ -3,10 +3,9 @@ steps:
   - name: 'gcr.io/cloud-builders/docker'
     args:
       - 'build'
+      - '--platform=linux/amd64'
       - '-t'
       - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest'
-      - '-t'
-      - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:$SHORT_SHA'
       - '.'
     id: 'build-backend'
 
@@ -30,7 +29,7 @@ steps:
       - '--platform=managed'
       - '--allow-unauthenticated'
       - '--set-env-vars=ANTHROPIC_API_KEY=${_ANTHROPIC_API_KEY},APP_SECRET=${_APP_SECRET},OPENAI_CHAT_MODEL=gpt-4o-mini,OPENAI_EMBEDDING_MODEL=text-embedding-3-small,QDRANT_URL=http://qdrant:6333,QDRANT_API_KEY=test-api-key,QDRANT_COLLECTION=papers,ENABLE_SEMANTIC_SCHOLAR=true,ENABLE_ARXIV=true,ENABLE_LIBRARY_CATALOG=true,SEMANTIC_SCHOLAR_URL=https://api.semanticscholar.org/graph/v1,ARXIV_URL=https://export.arxiv.org/api/query,LIBRARY_CATALOG_API_URL=,USE_LOCAL_SEED_CATALOG=true,DEFAULT_MODEL=claude-sonnet-4-20250514,LOG_LEVEL=INFO'
-      - '--set-secrets=OPENAI_API_KEY=openai-api-key:latest,AI_LOG_API_KEY=ai-log-api-key:latest,AI_LOG_SERVER=ai-log-server:latest'
+      - '--set-secrets=OPENAI_API_KEY=openai-api-key:latest,AI_LOG_API_KEY=ai-log-api-key:latest,AI_LOG_SERVER=ai-log-server:latest,FIREBASE_SA_KEY_JSON=firebase-sa-key:latest'
       - '--service-account=760679907616-compute@developer.gserviceaccount.com'
       - '--memory=2Gi'
       - '--cpu=2'
@@ -61,15 +60,13 @@ steps:
 
 images:
   - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest'
-  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:$SHORT_SHA'
 
 timeout: '3600s'
 options:
-  logging: CLOUD_LOGGING_ONLY
+  logging: 'CLOUD_LOGGING_ONLY'
   machineType: 'N1_HIGHCPU_8'
   
 # Substitution variables
 substitutions:
-  _FIREBASE_PROJECT: '${PROJECT_ID}'
   _ANTHROPIC_API_KEY: '${_ANTHROPIC_API_KEY}'
   _APP_SECRET: '${_APP_SECRET}'
