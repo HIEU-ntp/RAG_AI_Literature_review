@@ -1,6 +1,7 @@
 import json
 import sys
 from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
@@ -42,7 +43,6 @@ from .services.citations import to_apa, to_bibtex
 from .services.literature_review import build_saved_paper_review
 from .services.live_retrieval import live_rag_search
 from .services.personalization import block_profile_keyword, load_user_profile, log_user_event, rebuild_user_profile
-from .services.retrieval import rag_search
 from .clients.openai_client import summarize_relevance
 from .settings import settings
 
@@ -82,6 +82,12 @@ async def startup_event():
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
+
+
+@app.get("/")
+def root():
+    """Root endpoint: redirect to API docs for quick access."""
+    return RedirectResponse(url="/docs")
 
 
 @app.get("/debug/python")
@@ -435,24 +441,14 @@ def search_topic(
                 "embedding": user_profile.get("embedding") or [],
             }
 
-    if payload.search_mode == "live":
-        results = live_rag_search(
-            query=payload.query,
-            topic_description=topic.description,
-            top_k=payload.top_k,
-            user_profile=user_profile,
-            user_id=current_user.id,
-            topic_id=topic.id,
-        )
-    else:
-        results = rag_search(
-            query=payload.query,
-            topic_description=topic.description,
-            top_k=payload.top_k,
-            user_profile=user_profile,
-            user_id=current_user.id,
-            topic_id=topic.id,
-        )
+    results = live_rag_search(
+        query=payload.query,
+        topic_description=topic.description,
+        top_k=payload.top_k,
+        user_profile=user_profile,
+        user_id=current_user.id,
+        topic_id=topic.id,
+    )
 
     # Build response with safe defaults for optional fields
     paper_results = []
