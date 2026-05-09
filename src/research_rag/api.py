@@ -334,7 +334,7 @@ def list_topics(
         .all()
     )
     return [
-        TopicResponse(id=t.id, title=t.title, description=t.description) for t in topics
+        TopicResponse(id=t.id, title=t.title, description=t.description, review=t.review or "") for t in topics
     ]
 
 
