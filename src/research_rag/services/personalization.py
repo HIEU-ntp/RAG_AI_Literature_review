@@ -200,31 +200,130 @@ def block_profile_keyword(db: Session, user_id: int, topic_id: int, keyword: str
     return rebuild_user_profile(db, user_id, topic_id)
 
 
-def personalize_ranked_results(ranked: list[dict], profile: dict) -> list[dict]:
+def get_topic_profile(db: Session, topic_id: int) -> dict:
+    """Get topic profile from topic description."""
+    topic = db.query(ResearchTopic).filter(ResearchTopic.id == topic_id).first()
+    if not topic:
+        return {"keywords": {}, "embedding": []}
+    
+    # Extract keywords from topic description using AI
+    topic_keywords = extract_keywords_from_text(topic.description or "")
+    
+    # Generate embedding from topic description
+    topic_embedding = []
+    try:
+        topic_embedding = embed_text(topic.description or "")
+    except Exception:
+        pass
+    
+    return {
+        "keywords": topic_keywords,
+        "embedding": topic_embedding,
+        "description": topic.description or ""
+    }
+
+
+def extract_keywords_from_text(text: str) -> dict[str, float]:
+    """Extract keywords from text using AI."""
+    if not text:
+        return {}
+    
+    from ..clients.openai_client import get_openai_client, settings
+    if not settings.openai_api_key:
+        return {}
+    
+    try:
+        client = get_openai_client()
+        prompt = (
+            "You are a keyword extraction assistant. "
+            "Extract 10-15 important research keywords from the text. "
+            "Return ONLY a JSON object with keyword as key and importance score (0-1) as value. "
+            "Focus on: research topics, methods, technologies, concepts."
+        )
+        
+        resp = client.chat.completions.create(
+            model=settings.openai_chat_model,
+            messages=[
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": f"Text:\n{text}"},
+            ],
+            temperature=0.2,
+        )
+        
+        content = (resp.choices[0].message.content or "").strip()
+        # Remove markdown formatting
+        if content.startswith("```"):
+            content = content.split("```")[1]
+            if content.startswith("json"):
+                content = content[4:]
+            content = content.strip()
+            if content.endswith("```"):
+                content = content[:-3].strip()
+        
+        import json
+        keywords = json.loads(content)
+        if isinstance(keywords, dict):
+            return {k: float(v) for k, v in keywords.items() if isinstance(v, (int, float))}
+    except Exception:
+        pass
+    
+    return {}
+
+
+def personalize_ranked_results(ranked: list[dict], topic_profile: dict, base_weight: float = 0.65, emb_weight: float = 0.20, kw_weight: float = 0.15) -> list[dict]:
+    """Personalize ranked results using topic profile.
+    
+    Score calculation (scale 0-100):
+    - base_score: from semantic search (normalized to 0-100)
+    - embedding_score: cosine similarity between topic embedding and paper embedding (0-1) * 100
+    - keyword_score: matching keywords from topic description (0-1) * 100
+    
+    final_score = base_weight * base_score + emb_weight * embedding_score + kw_weight * keyword_score
+    """
     if not ranked:
         return ranked
 
-    keyword_profile = profile.get("keywords") or {}
-    profile_embedding = profile.get("embedding") or []
-    max_kw = max(keyword_profile.values(), default=1.0)
+    topic_keywords = topic_profile.get("keywords", {})
+    topic_embedding = topic_profile.get("embedding", [])
+    max_kw = max(topic_keywords.values(), default=1.0) if topic_keywords else 1.0
 
     for item in ranked:
-        base_score = float(item.get("relevance_score", 0.0))
+        # Base score from semantic search (normalize to 0-100)
+        raw_base = float(item.get("relevance_score", 0.0))
+        base_score = raw_base * 100  # Convert to 0-100 scale
 
-        tokens = _tokenize(f"{item.get('title', '')} {item.get('abstract', '')}")
-        kw_hit = sum(float(keyword_profile.get(t, 0.0)) for t in tokens)
-        kw_score = (kw_hit / (max_kw * max(1, len(tokens)))) if tokens else 0.0
+        # Keyword matching score
+        paper_text = f"{item.get('title', '')} {item.get('abstract', '')}"
+        tokens = _tokenize(paper_text)
+        kw_hit = sum(float(topic_keywords.get(t, 0.0)) for t in tokens)
+        kw_score = (kw_hit / (max_kw * max(1, len(tokens)))) * 100 if tokens else 0.0
 
+        # Embedding similarity score
         emb_score = 0.0
-        if profile_embedding:
+        if topic_embedding:
             try:
-                doc_vec = embed_text(f"{item.get('title', '')}\n\n{item.get('abstract', '')}")
-                emb_score = max(0.0, _cosine(profile_embedding, doc_vec))
+                doc_vec = embed_text(paper_text)
+                emb_score = max(0.0, _cosine(topic_embedding, doc_vec)) * 100
             except Exception:
                 emb_score = 0.0
 
-        final_score = 0.65 * base_score + 0.2 * emb_score + 0.15 * kw_score
-        item["relevance_score"] = float(final_score)
+        # Calculate final score
+        final_score = base_weight * base_score + emb_weight * emb_score + kw_weight * kw_score
+        
+        # Normalize to 0-100 (cap at 100)
+        final_score = min(100.0, max(0.0, final_score))
+
+        item["relevance_score"] = round(final_score, 2)
+        item["score_breakdown"] = {
+            "base_score": round(base_score, 2),
+            "embedding_score": round(emb_score, 2),
+            "keyword_score": round(kw_score, 2),
+            "weights": {
+                "base": base_weight,
+                "embedding": emb_weight,
+                "keyword": kw_weight
+            }
+        }
 
     ranked.sort(key=lambda x: float(x.get("relevance_score", 0.0)), reverse=True)
     return ranked

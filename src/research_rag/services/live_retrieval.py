@@ -94,7 +94,7 @@ def live_rag_search(
     query: str,
     topic_description: str = "",
     top_k: int = 10,
-    user_profile: dict | None = None,
+    topic_profile: dict | None = None,
     user_id: int | None = None,
     topic_id: int | None = None,
     source_limit: int | None = None,
@@ -162,8 +162,8 @@ def live_rag_search(
         logger.error(f"Live chunk ranking failed: {exc}")
         return []
 
-    if user_profile and ranked:
-        ranked = personalize_ranked_results(ranked, user_profile)
+    if topic_profile and ranked:
+        ranked = personalize_ranked_results(ranked, topic_profile)
 
     ranked.sort(key=lambda item: item.get("relevance_score", 0.0), reverse=True)
     results = ranked[:top_k]

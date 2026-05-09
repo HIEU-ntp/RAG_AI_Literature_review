@@ -48,17 +48,18 @@ def summarize_relevance(topic_description: str, paper_title: str, paper_abstract
     return (resp.choices[0].message.content or "").strip()
 
 
-def extract_keywords(search_query: str) -> list[str]:
+def extract_keywords(search_query: str, top_k: int = 10) -> list[str]:
     if not settings.openai_api_key:
-        return search_query.lower().split()
+        return search_query.lower().split()[:top_k]
     
     client = get_openai_client()
     prompt = (
         "You are a keyword extraction assistant. "
-        "Extract 5-15 important research keywords from the user's query. "
+        "Extract 10-15 important research keywords from the user's query. "
         "Return ONLY a JSON array of strings, nothing else. "
         "Focus on: research topics, methods, technologies, concepts. "
-        "Ignore stopwords, articles, and generic words."
+        "Ignore stopwords, articles, and generic words. "
+        "Prioritize the most semantically important keywords for research paper search."
     )
     user_text = f"User's search query:\n{search_query}"
     
@@ -72,11 +73,21 @@ def extract_keywords(search_query: str) -> list[str]:
     )
     
     content = (resp.choices[0].message.content or "").strip()
+    # Remove markdown code block formatting if present
+    if content.startswith("```"):
+        content = content.split("```")[1]
+        if content.startswith("json"):
+            content = content[4:]
+        content = content.strip()
+        if content.endswith("```"):
+            content = content[:-3].strip()
+    
     import json
     try:
         keywords = json.loads(content)
         if isinstance(keywords, list):
-            return [str(k).lower().strip() for k in keywords if str(k).strip()]
+            # Return top K keywords (already prioritized by AI)
+            return [str(k).lower().strip() for k in keywords if str(k).strip()][:top_k]
     except json.JSONDecodeError:
         pass
     return []
@@ -131,5 +142,42 @@ def generate_literature_review(topic_title: str, topic_description: str, papers:
             {"role": "user", "content": user_text},
         ],
         temperature=0.2,
+    )
+    return (resp.choices[0].message.content or "").strip()
+
+
+def enhance_review(topic_title: str, topic_description: str, user_review: str) -> str:
+    """Enhance user's review while preserving their additions - fix grammar, wrong ideas, contradictions, and improve clarity."""
+    if not settings.openai_api_key:
+        return user_review
+    
+    client = get_openai_client()
+    prompt = (
+        "You are an academic writing assistant helping a student improve their literature review. "
+        "Your job is to: "
+        "1. Keep all the user's original content that is CORRECT "
+        "2. FIX any grammar, spelling, or factual errors "
+        "3. IDENTIFY AND FIX any wrong ideas, misconceptions, or CONTRADICTIONS in the user's writing "
+        "   - If the user writes something that contradicts their earlier point, REMOVE the contradiction "
+        "   - If the user writes wrong information about the topic, CORRECT it "
+        "   - If the user makes a claim that doesn't make sense, FIX it to be logical "
+        "4. Make sure all statements are coherent and consistent "
+        "5. Maintain the user's voice and main ideas that are correct "
+        "IMPORTANT: If you find contradictions or wrong ideas, you MUST fix them by removing or rewriting the incorrect part. "
+        "Return ONLY the enhanced review, nothing else."
+    )
+    user_text = (
+        f"Topic title: {topic_title}\n\n"
+        f"Topic description: {topic_description}\n\n"
+        f"User's review:\n{user_review}"
+    )
+    
+    resp = client.chat.completions.create(
+        model=settings.openai_chat_model,
+        messages=[
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": user_text},
+        ],
+        temperature=0.3,
     )
     return (resp.choices[0].message.content or "").strip()

@@ -23,6 +23,7 @@ from .clients.openai_client import extract_keywords
 from .schemas import (
     AdminUserResponse,
     AdminUserUpdateRequest,
+    AnnotationKeywordsResponse,
     AnnotationRequest,
     AnnotationResponse,
     AuthResponse,
@@ -36,15 +37,18 @@ from .schemas import (
     ReadingItemResponse,
     RegisterRequest,
     SaveReadingRequest,
+    ScoreBreakdown,
     SearchRequest,
     SearchResponse,
     TopicCreateRequest,
     TopicResponse,
+    TopicUpdateReviewRequest,
     UserProfileResponse,
 )
 from .services.citations import to_apa, to_bibtex
 from .services.literature_review import build_saved_paper_review
 from .services.live_retrieval import live_rag_search
+from .services.personalization import get_topic_profile
 from .services.personalization import block_profile_keyword, load_user_profile, log_user_event, rebuild_user_profile
 from .clients.openai_client import summarize_relevance
 from .settings import settings
@@ -316,8 +320,7 @@ def create_topic(
     db.add(topic)
     db.commit()
     db.refresh(topic)
-    return TopicResponse(id=topic.id, title=topic.title, description=topic.description)
-
+    return TopicResponse(id=topic.id, title=topic.title, description=topic.description, review=topic.review or "")
 
 @app.get("/topics", response_model=list[TopicResponse])
 def list_topics(
@@ -357,7 +360,7 @@ def update_topic(
     topic.description = payload.description
     db.commit()
     db.refresh(topic)
-    return TopicResponse(id=topic.id, title=topic.title, description=topic.description)
+    return TopicResponse(id=topic.id, title=topic.title, description=topic.description, review=topic.review or "")
 
 
 @app.delete("/topics/{topic_id}")
@@ -438,32 +441,33 @@ def search_topic(
         query=payload.query,
     )
 
-    if payload.ai_extracted_keywords:
-        for keyword in payload.ai_extracted_keywords:
-            db.add(SearchLog(topic_id=topic.id, query=keyword))
-
     db.commit()
 
+    # Only rebuild user profile from user's saved papers and annotations, NOT from AI extracted keywords
     rebuild_user_profile(db, current_user.id, topic.id)
     db.commit()
-    user_profile = load_user_profile(db, current_user.id, topic.id) if payload.use_personalization else None
-    if user_profile and payload.excluded_keywords:
+    
+    # Get topic profile for scoring
+    topic_profile = get_topic_profile(db, topic.id) if payload.use_personalization else {"keywords": {}, "embedding": []}
+    
+    # Apply excluded keywords to topic profile
+    if payload.excluded_keywords:
         excluded = {keyword.strip().lower() for keyword in payload.excluded_keywords if keyword and keyword.strip()}
         if excluded:
-            user_profile = {
+            topic_profile = {
                 "keywords": {
                     keyword: weight
-                    for keyword, weight in (user_profile.get("keywords") or {}).items()
+                    for keyword, weight in (topic_profile.get("keywords") or {}).items()
                     if keyword.strip().lower() not in excluded
                 },
-                "embedding": user_profile.get("embedding") or [],
+                "embedding": topic_profile.get("embedding") or [],
             }
 
     results = live_rag_search(
         query=payload.query,
         topic_description=topic.description,
         top_k=payload.top_k,
-        user_profile=user_profile,
+        topic_profile=topic_profile,
         user_id=current_user.id,
         topic_id=topic.id,
     )
@@ -486,6 +490,7 @@ def search_topic(
                 citation_bibtex=item.get("citation_bibtex", ""),
                 matched_chunk=item.get("matched_chunk", ""),
                 matched_chunk_count=int(item.get("matched_chunk_count", 0) or 0),
+                score_breakdown=item.get("score_breakdown", {}),
             )
         )
     return SearchResponse(query=payload.query, results=paper_results)
@@ -631,6 +636,7 @@ def list_reading_items(
                 relevance_score=item.relevance_score,
                 relevance_summary=item.relevance_summary,
                 title=paper.title,
+                abstract=paper.abstract or "",
                 authors=paper.authors,
                 year=paper.year,
                 venue=paper.venue,
@@ -675,6 +681,30 @@ def add_annotation(
     db.commit()
     db.refresh(ann)
     return AnnotationResponse(id=ann.id, note=ann.note, created_at=ann.created_at)
+
+
+@app.get("/annotation-keywords", response_model=AnnotationKeywordsResponse)
+def get_annotation_keywords(
+    topic_id: int = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AnnotationKeywordsResponse:
+    annotations = (
+        db.query(Annotation)
+        .join(ReadingListItem)
+        .filter(
+            ReadingListItem.user_id == current_user.id,
+            ReadingListItem.topic_id == topic_id,
+        )
+        .all()
+    )
+    
+    annotation_texts = [ann.note for ann in annotations if ann.note]
+    if not annotation_texts:
+        return AnnotationKeywordsResponse(keywords=[])
+    
+    keywords = extract_keywords(" ".join(annotation_texts), top_k=10)
+    return AnnotationKeywordsResponse(keywords=keywords)
 
 
 @app.get("/reading-list/export")
@@ -724,11 +754,22 @@ def literature_review(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> LiteratureReviewResponse:
+    topic = db.query(ResearchTopic).filter(
+        ResearchTopic.id == payload.topic_id,
+        ResearchTopic.user_id == current_user.id
+    ).first()
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    
     try:
         result = build_saved_paper_review(db, payload.topic_id, current_user.id)
     except ValueError:
-        raise HTTPException(status_code=404, detail="Topic not found")
+        raise HTTPException(status_code=404, detail="No saved papers for this topic")
 
+    # Save review to topic
+    topic.review = result["review"]
+    db.commit()
+    
     return LiteratureReviewResponse(
         topic_id=result["topic_id"],
         topic_title=result["topic_title"],
@@ -736,3 +777,36 @@ def literature_review(
         review=result["review"],
         cached=result.get("cached", False),
     )
+
+
+@app.put("/topics/{topic_id}/review", response_model=TopicResponse)
+def update_topic_review(
+    topic_id: int,
+    payload: TopicUpdateReviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> TopicResponse:
+    topic = db.query(ResearchTopic).filter(
+        ResearchTopic.id == topic_id,
+        ResearchTopic.user_id == current_user.id
+    ).first()
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    
+    # AI enhances the user's review
+    if payload.review:
+        from .clients.openai_client import enhance_review
+        try:
+            enhanced = enhance_review(topic.title, topic.description, payload.review)
+            if enhanced:
+                topic.review = enhanced
+            else:
+                topic.review = payload.review
+        except Exception:
+            topic.review = payload.review
+    else:
+        topic.review = ""
+    
+    db.commit()
+    db.refresh(topic)
+    return TopicResponse(id=topic.id, title=topic.title, description=topic.description, review=topic.review or "")

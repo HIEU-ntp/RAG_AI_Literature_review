@@ -36,6 +36,11 @@ class TopicResponse(BaseModel):
     id: int
     title: str
     description: str
+    review: str = ""
+
+
+class TopicUpdateReviewRequest(BaseModel):
+    review: str = ""
 
 
 class KeywordExtractRequest(BaseModel):
@@ -43,6 +48,10 @@ class KeywordExtractRequest(BaseModel):
 
 
 class KeywordExtractResponse(BaseModel):
+    keywords: list[str]
+
+
+class AnnotationKeywordsResponse(BaseModel):
     keywords: list[str]
 
 
@@ -61,6 +70,13 @@ class UserProfileResponse(BaseModel):
     embedding: list[float]
 
 
+class ScoreBreakdown(BaseModel):
+    base_score: float = 0.0
+    embedding_score: float = 0.0
+    keyword_score: float = 0.0
+    weights: dict[str, float] = {}
+
+
 class PaperResult(BaseModel):
     provider: str
     provider_id: str
@@ -75,6 +91,7 @@ class PaperResult(BaseModel):
     citation_bibtex: str = ""  # Optional, computed in save endpoint
     matched_chunk: str = ""
     matched_chunk_count: int = 0
+    score_breakdown: ScoreBreakdown = ScoreBreakdown()
 
 
 class SearchResponse(BaseModel):
@@ -113,6 +130,7 @@ class ReadingItemResponse(BaseModel):
     relevance_score: float
     relevance_summary: str
     title: str
+    abstract: str = ""
     authors: str
     year: str
     venue: str

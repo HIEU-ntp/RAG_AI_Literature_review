@@ -78,6 +78,12 @@ export default function App() {
   const [aiExtractedKeywords, setAiExtractedKeywords] = useState([]);
   const [selectedKeywords, setSelectedKeywords] = useState([]);
   const [isExtractingKeywords, setIsExtractingKeywords] = useState(false);
+  const [annotationKeywords, setAnnotationKeywords] = useState([]);
+  const [showScoreModal, setShowScoreModal] = useState(false);
+  const [selectedScoreItem, setSelectedScoreItem] = useState(null);
+  const [isEditingReview, setIsEditingReview] = useState(false);
+  const [editedReview, setEditedReview] = useState("");
+  const [isSavingReview, setIsSavingReview] = useState(false);
 
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
@@ -128,6 +134,7 @@ export default function App() {
   useEffect(() => {
     if (!token || !selectedTopicId) return;
     refreshUserProfile();
+    refreshAnnotationKeywords();
   }, [token, selectedTopicId]);
 
   async function refreshUserProfile() {
@@ -198,8 +205,21 @@ export default function App() {
         topic_id: selectedTopicId,
       });
       setReadingItems(data);
+      await refreshAnnotationKeywords();
     } catch (e) {
       setError(e.message);
+    }
+  }
+
+  async function refreshAnnotationKeywords() {
+    if (!selectedTopicId || !token) return;
+    try {
+      const data = await api("/annotation-keywords", "GET", token, null, {
+        topic_id: selectedTopicId,
+      });
+      setAnnotationKeywords(data.keywords || []);
+    } catch (e) {
+      console.error("Failed to fetch annotation keywords:", e.message);
     }
   }
 
@@ -330,10 +350,24 @@ export default function App() {
   }
 
   async function runSearch() {
+    if (!query.trim() || !token) return;
+    
     setIsSearching(true);
     setIsLoading(true);
-    setLoadingMessage("Searching papers...");
+    setLoadingMessage("Extracting keywords with AI...");
+    
     try {
+      // Auto-extract keywords from query using AI
+      const extractData = await api("/extract-keywords", "POST", token, { query });
+      const extractedKeywords = extractData.keywords || [];
+      
+      // Update UI with extracted keywords
+      setAiExtractedKeywords(extractedKeywords);
+      setSelectedKeywords(extractedKeywords);
+      
+      setLoadingMessage("Searching papers...");
+      
+      // Now perform search with extracted keywords
       const data = await api("/search", "POST", token, {
         topic_id: selectedTopicId,
         query,
@@ -341,9 +375,13 @@ export default function App() {
         search_mode: "live",
         use_personalization: usePersonalization,
         excluded_keywords: excludedKeywords,
-        ai_extracted_keywords: selectedKeywords,
+        ai_extracted_keywords: extractedKeywords,
       });
       setResults(data.results || []);
+      
+      // Clear AI keywords after search (they are only for this search, not persistent filters)
+      setAiExtractedKeywords([]);
+      setSelectedKeywords([]);
     } catch (e) {
       setError(e.message);
     } finally {
@@ -651,126 +689,75 @@ export default function App() {
                 <>
                   <p className="muted-line">Current topic: <strong>{selectedTopic.title}</strong></p>
                   
-                  <div className="filter-section" style={{ marginBottom: "1.5rem", padding: "1rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
-                    <h4 style={{ marginTop: 0, marginBottom: "0.75rem" }}>Active Filters</h4>
-                    {userProfile ? (
-                      <div>
-                        <div style={{ marginBottom: "0.75rem" }}>
-                          <strong>Keywords:</strong> 
-                          <span style={{ color: "#777", marginLeft: "0.5rem" }}>
-                            Click a keyword to exclude it from the next search, or use del to delete it permanently.
-                          </span>
-                          {Object.keys(userProfile.keywords).length > 0 ? (
-                            <div style={{ marginTop: "0.5rem", display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
-                              {Object.entries(userProfile.keywords)
-                                .slice(0, 10)
-                                .map(([keyword, weight]) => (
-                                  <div key={keyword} style={{ display: "inline-flex", alignItems: "stretch" }}>
-                                    <button
-                                      type="button"
-                                      className="keyword-tag"
-                                      onClick={() => toggleExcludedKeyword(keyword)}
-                                      title="Remove this keyword from the next search"
-                                      style={{
-                                        display: "inline-flex",
-                                        alignItems: "center",
-                                        gap: "0.5rem",
-                                        padding: "0.25rem 0.75rem",
-                                        backgroundColor: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase())
-                                          ? "#d6e4ff"
-                                          : "#e0e0e0",
-                                        border: "1px solid #c7c7c7",
-                                        borderRight: "none",
-                                        borderRadius: "20px 0 0 20px",
-                                        fontSize: "0.85rem",
-                                        cursor: "pointer",
-                                      }}
-                                    >
-                                      <span>{keyword} ({Number(weight).toFixed(2)})</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => deleteKeywordPermanently(keyword)}
-                                      title="Delete keyword permanently"
-                                      style={{
-                                        padding: "0.25rem 0.6rem",
-                                        backgroundColor: "#f8d7da",
-                                        border: "1px solid #c7c7c7",
-                                        borderRadius: "0 20px 20px 0",
-                                        fontSize: "0.8rem",
-                                        cursor: "pointer",
-                                      }}
-                                    >
-                                      del
-                                    </button>
-                                  </div>
-                                ))}
-                            </div>
-                          ) : (
-                            <span style={{ color: "#999", marginLeft: "0.5rem" }}>No keywords yet</span>
-                          )}
-                        </div>
-                        {excludedKeywords.length > 0 ? (
-                          <div style={{ marginBottom: "0.75rem" }}>
-                            <strong>Excluded for search:</strong>
-                            <div style={{ marginTop: "0.5rem", display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
-                              {excludedKeywords.map((keyword) => (
-                                <button
-                                  key={keyword}
-                                  type="button"
-                                  className="keyword-tag"
-                                  onClick={() => toggleExcludedKeyword(keyword)}
-                                  title="Restore this keyword"
-                                  style={{
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    gap: "0.5rem",
-                                    padding: "0.25rem 0.75rem",
-                                    backgroundColor: "#fff3cd",
-                                    border: "1px solid #f1d38d",
-                                    borderRadius: "20px",
-                                    fontSize: "0.85rem",
-                                    cursor: "pointer",
-                                  }}
-                                >
-                                  <span>{keyword}</span>
-                                  <span aria-hidden="true">x</span>
-                                </button>
-                              ))}
-                            </div>
+                  {annotationKeywords.length > 0 && (
+                    <div className="filter-section" style={{ marginBottom: "1.5rem", padding: "1rem", backgroundColor: "#e8f5e9", borderRadius: "4px", border: "1px solid #c8e6c9" }}>
+                      <h4 style={{ marginTop: 0, marginBottom: "0.5rem" }}>Annotation Keywords (from saved papers)</h4>
+                      <span style={{ color: "#666", fontSize: "0.85rem", marginBottom: "0.5rem", display: "block" }}>
+                        Keywords extracted from your annotations - click to exclude from search
+                      </span>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                        {annotationKeywords.map((keyword) => (
+                          <div key={keyword} style={{ display: "inline-flex", alignItems: "stretch" }}>
+                            <button
+                              type="button"
+                              className="keyword-tag"
+                              onClick={() => toggleExcludedKeyword(keyword)}
+                              title="Click to exclude this keyword from search"
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "0.5rem",
+                                padding: "0.25rem 0.75rem",
+                                backgroundColor: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase())
+                                  ? "#d6e4ff"
+                                  : "#4caf50",
+                                border: "1px solid #388e3c",
+                                borderRight: "none",
+                                borderRadius: "20px 0 0 20px",
+                                fontSize: "0.85rem",
+                                cursor: "pointer",
+                                color: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "#333" : "#fff",
+                              }}
+                            >
+                              {keyword}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleExcludedKeyword(keyword)}
+                              title={excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "Include in search" : "Exclude from search"}
+                              style={{
+                                padding: "0.25rem 0.5rem",
+                                backgroundColor: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "#fff3cd" : "#388e3c",
+                                border: "1px solid #388e3c",
+                                borderRadius: "0 20px 20px 0",
+                                fontSize: "0.8rem",
+                                cursor: "pointer",
+                                borderLeft: "none",
+                                color: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "#666" : "#fff",
+                              }}
+                            >
+                              {excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "+" : "×"}
+                            </button>
                           </div>
-                        ) : null}
-                        <div style={{ marginBottom: "0.75rem" }}>
-                          <strong>Embedding:</strong> {userProfile.embedding.length > 0 ? `${userProfile.embedding.length}-dim vector` : "Not available"}
-                        </div>
+                        ))}
                       </div>
-                    ) : (
-                      <span style={{ color: "#999" }}>Loading profile...</span>
-                    )}
-                    <div style={{ marginTop: "1rem", display: "flex", alignItems: "center", gap: "0.75rem" }}>
-                      <input 
-                        type="checkbox" 
-                        id="use-personalization" 
-                        checked={usePersonalization} 
-                        onChange={(e) => setUsePersonalization(e.target.checked)}
-                        style={{ cursor: "pointer" }}
-                      />
-                      <label htmlFor="use-personalization" style={{ cursor: "pointer", margin: 0 }}>
-                        Use personalization for search ranking
-                      </label>
                     </div>
+                  )}
+                  <div style={{ marginBottom: "1rem", display: "flex", alignItems: "center", gap: "0.75rem" }}>
+                    <input 
+                      type="checkbox" 
+                      id="use-personalization" 
+                      checked={usePersonalization} 
+                      onChange={(e) => setUsePersonalization(e.target.checked)}
+                      style={{ cursor: "pointer" }}
+                    />
+                    <label htmlFor="use-personalization" style={{ cursor: "pointer", margin: 0 }}>
+                      Use personalization for search ranking
+                    </label>
                   </div>
 
                   <div className="search-bar">
-                    <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { extractKeywordsFromQuery(); } }} placeholder="Describe the research question (Press Enter to extract keywords)" />
-                    <button 
-                      className="button button-secondary" 
-                      onClick={extractKeywordsFromQuery} 
-                      disabled={isExtractingKeywords || !query.trim()}
-                      style={{ whiteSpace: "nowrap" }}
-                    >
-                      {isExtractingKeywords ? "Extracting..." : "AI Extract"}
-                    </button>
+                    <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { runSearch(); } }} placeholder="Describe the research question (AI will extract keywords automatically)" />
                     <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
                     <div className="search-source-pill">Semantic Scholar + arXiv</div>
                     <button className="button button-primary" onClick={runSearch} disabled={isSearching}>
@@ -828,7 +815,16 @@ export default function App() {
                 ) : (
                   results.map((item) => (
                     <article key={`${item.provider}-${item.provider_id}`} className="paper-card">
-                      <p className="paper-meta">{item.provider} · Score {Number(item.relevance_score).toFixed(3)}</p>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <p className="paper-meta">{item.provider} · Score {Number(item.relevance_score).toFixed(1)}/100</p>
+                        <button 
+                          className="button button-secondary button-small" 
+                          onClick={() => { setSelectedScoreItem(item); setShowScoreModal(true); }}
+                          style={{ fontSize: "0.75rem", padding: "0.25rem 0.5rem" }}
+                        >
+                          Score Details
+                        </button>
+                      </div>
                       <h3>{item.title}</h3>
                       <p>{item.relevance_summary}</p>
                       <div className="paper-actions">
@@ -885,12 +881,60 @@ export default function App() {
                     <button className="button button-primary" onClick={generateLiteratureReview} disabled={reviewLoading}>
                       {reviewLoading ? "Generating..." : "Generate review"}
                     </button>
+                    <button className="button button-secondary" onClick={() => { setEditedReview(selectedTopic?.review || reviewText || ""); setIsEditingReview(true); }}>
+                      {selectedTopic?.review || reviewText ? "Edit Review" : "Write Manual"}
+                    </button>
                     <button className="button button-secondary" onClick={() => exportCitations("bibtex")}>Export BibTeX</button>
                     <button className="button button-secondary" onClick={() => exportCitations("apa")}>Export APA</button>
                   </div>
-                  <div className="review-box">
-                    {reviewText ? <pre>{reviewText}</pre> : <p>Generate a review from the current topic's saved papers.</p>}
-                  </div>
+                  {isEditingReview ? (
+                    <div>
+                      <textarea
+                        className="field"
+                        rows={20}
+                        style={{ width: "100%", fontSize: "0.9rem", fontFamily: "inherit" }}
+                        value={editedReview}
+                        onChange={(e) => setEditedReview(e.target.value)}
+                        placeholder="Write your literature review here..."
+                      />
+                      <div className="button-row" style={{ marginTop: "0.5rem" }}>
+                        <button 
+                          className="button button-primary" 
+                          onClick={async () => {
+                            setIsSavingReview(true);
+                            try {
+                              const result = await api(`/topics/${selectedTopicId}/review`, "PUT", token, { review: editedReview });
+                              setReviewText(result.review);
+                              setIsEditingReview(false);
+                              setNotice("Review saved and enhanced!");
+                              refreshTopics();
+                            } catch (e) {
+                              setError(e.message);
+                            } finally {
+                              setIsSavingReview(false);
+                            }
+                          }}
+                          disabled={isSavingReview}
+                        >
+                          {isSavingReview ? "Saving & Enhancing..." : "Save & Enhance"}
+                        </button>
+                        <button 
+                          className="button button-secondary" 
+                          onClick={() => setIsEditingReview(false)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="review-box">
+                      {selectedTopic?.review || reviewText ? (
+                        <pre style={{ whiteSpace: "pre-wrap", fontSize: "0.85rem" }}>{selectedTopic?.review || reviewText}</pre>
+                      ) : (
+                        <p>Generate a review from the current topic's saved papers, or click "Write Manual" to write your own.</p>
+                      )}
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="empty-state">Select a topic first to generate a literature review.</div>
@@ -910,8 +954,21 @@ export default function App() {
                 ) : (
                   readingItems.map((item) => (
                     <article key={item.id} className="paper-card">
-                      <h3>{item.title}</h3>
-                      <p>{item.relevance_summary}</p>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                        <h3 style={{ margin: 0 }}>{item.title}</h3>
+                        {item.url && (
+                          <a 
+                            href={item.url} 
+                            target="_blank" 
+                            rel="noopener noreferrer"
+                            className="button button-secondary button-small"
+                            style={{ textDecoration: "none", whiteSpace: "nowrap" }}
+                          >
+                            Open
+                          </a>
+                        )}
+                      </div>
+                      <p style={{ fontSize: "0.85rem", color: "#555" }}>{item.abstract || item.relevance_summary || "No abstract available"}</p>
                       <textarea
                         className="field field-textarea"
                         rows={3}
@@ -951,6 +1008,105 @@ export default function App() {
               </div>
             </div>
           </section>
+        )}
+
+        {showScoreModal && selectedScoreItem && (
+          <div 
+            style={{
+              position: "fixed",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: "rgba(0,0,0,0.5)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 1000
+            }}
+            onClick={() => setShowScoreModal(false)}
+          >
+            <div 
+              style={{
+                backgroundColor: "white",
+                padding: "2rem",
+                borderRadius: "8px",
+                maxWidth: "500px",
+                width: "90%",
+                maxHeight: "80vh",
+                overflowY: "auto"
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h2 style={{ marginTop: 0 }}>Score Breakdown</h2>
+              <p><strong>Paper:</strong> {selectedScoreItem.title}</p>
+              <p><strong>Final Score:</strong> {selectedScoreItem.relevance_score}/100</p>
+              
+              <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
+                <h4 style={{ marginTop: 0 }}>Calculation Formula:</h4>
+                <code style={{ display: "block", marginTop: "0.5rem", fontSize: "0.9rem" }}>
+                  final_score = 0.65 × base_score + 0.20 × embedding_score + 0.15 × keyword_score
+                </code>
+              </div>
+              
+              <div style={{ marginTop: "1rem" }}>
+                <h4>Score Components:</h4>
+                <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
+                  <thead>
+                    <tr style={{ borderBottom: "2px solid #ddd" }}>
+                      <th style={{ textAlign: "left", padding: "0.5rem" }}>Component</th>
+                      <th style={{ textAlign: "right", padding: "0.5rem" }}>Score</th>
+                      <th style={{ textAlign: "right", padding: "0.5rem" }}>Weight</th>
+                      <th style={{ textAlign: "right", padding: "0.5rem" }}>Contribution</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr style={{ borderBottom: "1px solid #eee" }}>
+                      <td style={{ padding: "0.5rem" }}>Base Score</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.base_score || 0}</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>65%</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.base_score || 0) * 0.65).toFixed(2)}</td>
+                    </tr>
+                    <tr style={{ borderBottom: "1px solid #eee" }}>
+                      <td style={{ padding: "0.5rem" }}>Embedding Score</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.embedding_score || 0}</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>20%</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.embedding_score || 0) * 0.2).toFixed(2)}</td>
+                    </tr>
+                    <tr style={{ borderBottom: "1px solid #eee" }}>
+                      <td style={{ padding: "0.5rem" }}>Keyword Score</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.keyword_score || 0}</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>15%</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.keyword_score || 0) * 0.15).toFixed(2)}</td>
+                    </tr>
+                    <tr style={{ fontWeight: "bold", borderTop: "2px solid #ddd" }}>
+                      <td style={{ padding: "0.5rem" }}>Total</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>-</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>100%</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.relevance_score}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              
+              <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#e8f5e9", borderRadius: "4px", fontSize: "0.85rem" }}>
+                <strong>How it works:</strong>
+                <ul style={{ marginTop: "0.5rem", paddingLeft: "1.2rem" }}>
+                  <li><strong>Base Score:</strong> Điểm từ semantic search (vector similarity với query)</li>
+                  <li><strong>Embedding Score:</strong> Cosine similarity giữa topic embedding và paper embedding</li>
+                  <li><strong>Keyword Score:</strong> Độ khớp keywords từ topic description với paper</li>
+                </ul>
+              </div>
+              
+              <button 
+                className="button button-primary" 
+                style={{ marginTop: "1.5rem", width: "100%" }}
+                onClick={() => setShowScoreModal(false)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>
