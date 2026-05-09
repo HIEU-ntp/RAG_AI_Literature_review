@@ -74,6 +74,7 @@ class ScoreBreakdown(BaseModel):
     base_score: float = 0.0
     embedding_score: float = 0.0
     keyword_score: float = 0.0
+    ai_keyword_score: float = 0.0
     weights: dict[str, float] = {}
 
 

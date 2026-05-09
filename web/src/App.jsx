@@ -685,13 +685,13 @@ export default function App() {
                 <>
                   <p className="muted-line">Current topic: <strong>{selectedTopic.title}</strong></p>
                   
-                  {annotationKeywords.length > 0 && (
-                    <div className="filter-section" style={{ marginBottom: "1.5rem", padding: "1rem", backgroundColor: "#e8f5e9", borderRadius: "4px", border: "1px solid #c8e6c9" }}>
-                      <h4 style={{ marginTop: 0, marginBottom: "0.5rem" }}>Annotation Keywords (from saved papers)</h4>
-                      <span style={{ color: "#666", fontSize: "0.85rem", marginBottom: "0.5rem", display: "block" }}>
-                        Keywords extracted from your annotations - click to exclude from search
+{annotationKeywords.length > 0 && (
+                    <div className="filter-section" style={{ marginBottom: "1.5rem", padding: "0.75rem", backgroundColor: "rgba(24, 63, 62, 0.08)", borderRadius: "6px", border: "1px solid rgba(24, 63, 62, 0.12)" }}>
+                      <h4 style={{ marginTop: 0, marginBottom: "0.5rem", fontSize: "14px", color: "#183f3e" }}>Annotation Keywords (from saved papers)</h4>
+                      <span style={{ color: "#607473", fontSize: "0.8rem", marginBottom: "0.5rem", display: "block" }}>
+                        Keywords from your annotations - click to exclude from search
                       </span>
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
                         {annotationKeywords.map((keyword) => (
                           <div key={keyword} style={{ display: "inline-flex", alignItems: "stretch" }}>
                             <button
@@ -703,14 +703,14 @@ export default function App() {
                                 display: "inline-flex",
                                 alignItems: "center",
                                 gap: "0.5rem",
-                                padding: "0.25rem 0.75rem",
+                                padding: "0.2rem 0.6rem",
                                 backgroundColor: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase())
                                   ? "#d6e4ff"
-                                  : "#4caf50",
-                                border: "1px solid #388e3c",
+                                  : "#183f3e",
+                                border: "1px solid #183f3e",
                                 borderRight: "none",
-                                borderRadius: "20px 0 0 20px",
-                                fontSize: "0.85rem",
+                                borderRadius: "4px 0 0 4px",
+                                fontSize: "0.8rem",
                                 cursor: "pointer",
                                 color: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "#333" : "#fff",
                               }}
@@ -722,13 +722,12 @@ export default function App() {
                               onClick={() => toggleExcludedKeyword(keyword)}
                               title={excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "Include in search" : "Exclude from search"}
                               style={{
-                                padding: "0.25rem 0.5rem",
-                                backgroundColor: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "#fff3cd" : "#388e3c",
-                                border: "1px solid #388e3c",
-                                borderRadius: "0 20px 20px 0",
-                                fontSize: "0.8rem",
+                                padding: "0.2rem 0.4rem",
+                                backgroundColor: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "#fff3cd" : "#183f3e",
+                                border: "1px solid #183f3e",
+                                borderRadius: "0 4px 4px 0",
+                                fontSize: "0.75rem",
                                 cursor: "pointer",
-                                borderLeft: "none",
                                 color: excludedKeywords.some((item) => item.trim().toLowerCase() === keyword.trim().toLowerCase()) ? "#666" : "#fff",
                               }}
                             >
@@ -761,15 +760,15 @@ export default function App() {
                     </button>
                   </div>
                   {aiExtractedKeywords.length > 0 && (
-                    <div style={{ marginTop: "0.75rem", padding: "0.75rem", backgroundColor: "#e8f5e9", borderRadius: "4px", border: "1px solid #c8e6c9" }}>
+                    <div style={{ marginTop: "0.75rem", padding: "0.75rem", backgroundColor: "rgba(24, 63, 62, 0.08)", borderRadius: "6px", border: "1px solid rgba(24, 63, 62, 0.12)" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem" }}>
-                        <strong>AI Extracted Keywords:</strong>
-                        <span style={{ color: "#666", fontSize: "0.85rem" }}>(check/uncheck to include in search)</span>
+                        <strong style={{ fontSize: "14px", color: "#183f3e" }}>AI Extracted Keywords:</strong>
+                        <span style={{ color: "#607473", fontSize: "0.8rem" }}>(check/uncheck to include in search)</span>
                       </div>
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
                         {aiExtractedKeywords.map((keyword) => (
                           <div key={keyword} style={{ display: "inline-flex", alignItems: "center", gap: "0" }}>
-                            <label style={{ display: "flex", alignItems: "center", gap: "0.25rem", padding: "0.25rem 0.5rem", backgroundColor: selectedKeywords.includes(keyword) ? "#4caf50" : "#fff", border: "1px solid #4caf50", borderRight: "none", borderRadius: "4px 0 0 4px", cursor: "pointer", fontSize: "0.85rem", color: selectedKeywords.includes(keyword) ? "#fff" : "#333" }}>
+                            <label style={{ display: "flex", alignItems: "center", gap: "0.25rem", padding: "0.2rem 0.6rem", backgroundColor: selectedKeywords.includes(keyword) ? "#183f3e" : "#fff", border: "1px solid #183f3e", borderRight: "none", borderRadius: "4px 0 0 4px", cursor: "pointer", fontSize: "0.8rem", color: selectedKeywords.includes(keyword) ? "#fff" : "#183f3e" }}>
                               <input 
                                 type="checkbox" 
                                 checked={selectedKeywords.includes(keyword)}
@@ -782,7 +781,7 @@ export default function App() {
                               type="button"
                               onClick={() => removeKeyword(keyword)}
                               title="Remove keyword"
-                              style={{ padding: "0.2rem 0.4rem", backgroundColor: selectedKeywords.includes(keyword) ? "#388e3c" : "#fff3cd", border: "1px solid #4caf50", borderLeft: "none", borderRadius: "0 4px 4px 0", fontSize: "0.8rem", cursor: "pointer", color: selectedKeywords.includes(keyword) ? "#fff" : "#666" }}
+                              style={{ padding: "0.2rem 0.4rem", backgroundColor: selectedKeywords.includes(keyword) ? "#183f3e" : "#fff", border: "1px solid #183f3e", borderLeft: "none", borderRadius: "0 4px 4px 0", fontSize: "0.75rem", cursor: "pointer", color: selectedKeywords.includes(keyword) ? "#fff" : "#183f3e" }}
                             >
                               ×
                             </button>
@@ -1060,20 +1059,26 @@ export default function App() {
                     <tr style={{ borderBottom: "1px solid #eee" }}>
                       <td style={{ padding: "0.5rem" }}>Base Score</td>
                       <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.base_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>65%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.base_score || 0) * 0.65).toFixed(2)}</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>40%</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.base_score || 0) * 0.4).toFixed(2)}</td>
                     </tr>
                     <tr style={{ borderBottom: "1px solid #eee" }}>
                       <td style={{ padding: "0.5rem" }}>Embedding Score</td>
                       <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.embedding_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>20%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.embedding_score || 0) * 0.2).toFixed(2)}</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>15%</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.embedding_score || 0) * 0.15).toFixed(2)}</td>
                     </tr>
                     <tr style={{ borderBottom: "1px solid #eee" }}>
                       <td style={{ padding: "0.5rem" }}>Keyword Score</td>
                       <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.keyword_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>15%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.keyword_score || 0) * 0.15).toFixed(2)}</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>10%</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.keyword_score || 0) * 0.1).toFixed(2)}</td>
+                    </tr>
+                    <tr style={{ borderBottom: "1px solid #eee" }}>
+                      <td style={{ padding: "0.5rem" }}>AI Keyword Score</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.ai_keyword_score || 0}</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>35%</td>
+                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.ai_keyword_score || 0) * 0.35).toFixed(2)}</td>
                     </tr>
                     <tr style={{ fontWeight: "bold", borderTop: "2px solid #ddd" }}>
                       <td style={{ padding: "0.5rem" }}>Total</td>
@@ -1086,11 +1091,15 @@ export default function App() {
               </div>
               
               <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#e8f5e9", borderRadius: "4px", fontSize: "0.85rem" }}>
-                <strong>How it works:</strong>
-                <ul style={{ marginTop: "0.5rem", paddingLeft: "1.2rem" }}>
-                  <li><strong>Base Score:</strong> Điểm từ semantic search (vector similarity với query)</li>
-                  <li><strong>Embedding Score:</strong> Cosine similarity giữa topic embedding và paper embedding</li>
-                  <li><strong>Keyword Score:</strong> Độ khớp keywords từ topic description với paper</li>
+                <strong>Calculation Formula:</strong>
+                <div style={{ marginTop: "0.5rem", fontFamily: "monospace", fontSize: "0.9rem" }}>
+                  final_score = 0.40 × base_score + 0.15 × embedding_score + 0.10 × keyword_score + 0.35 × ai_keyword_score
+                </div>
+                <ul style={{ marginTop: "0.75rem", paddingLeft: "1.2rem" }}>
+                  <li><strong>Base Score (40%):</strong> Điểm từ semantic search (vector similarity với query)</li>
+                  <li><strong>Embedding Score (15%):</strong> Cosine similarity giữa topic embedding và paper embedding</li>
+                  <li><strong>Keyword Score (10%):</strong> Độ khớp keywords từ topic description + annotation keywords</li>
+                  <li><strong>AI Keyword Score (35%):</strong> Độ khớp với AI extracted keywords từ search query</li>
                 </ul>
               </div>
               

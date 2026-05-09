@@ -447,8 +447,12 @@ def search_topic(
     rebuild_user_profile(db, current_user.id, topic.id)
     db.commit()
     
-    # Get topic profile for scoring
-    topic_profile = get_topic_profile(db, topic.id) if payload.use_personalization else {"keywords": {}, "embedding": []}
+    # Get topic profile for scoring (includes annotation keywords from saved papers)
+    topic_profile = get_topic_profile(db, topic.id, current_user.id) if payload.use_personalization else {"keywords": {}, "embedding": []}
+    
+    # Add AI extracted keywords to topic profile for scoring (35% weight)
+    if payload.ai_extracted_keywords:
+        topic_profile["ai_extracted_keywords"] = payload.ai_extracted_keywords
     
     # Apply excluded keywords to topic profile
     if payload.excluded_keywords:

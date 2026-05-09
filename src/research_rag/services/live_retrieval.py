@@ -163,7 +163,11 @@ def live_rag_search(
         return []
 
     if topic_profile and ranked:
-        ranked = personalize_ranked_results(ranked, topic_profile)
+        ranked = personalize_ranked_results(
+            ranked, 
+            topic_profile,
+            ai_extracted_keywords=topic_profile.get("ai_extracted_keywords", [])
+        )
 
     ranked.sort(key=lambda item: item.get("relevance_score", 0.0), reverse=True)
     results = ranked[:top_k]
