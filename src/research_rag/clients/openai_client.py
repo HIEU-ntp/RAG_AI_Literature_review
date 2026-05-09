@@ -48,6 +48,40 @@ def summarize_relevance(topic_description: str, paper_title: str, paper_abstract
     return (resp.choices[0].message.content or "").strip()
 
 
+def extract_keywords(search_query: str) -> list[str]:
+    if not settings.openai_api_key:
+        return search_query.lower().split()
+    
+    client = get_openai_client()
+    prompt = (
+        "You are a keyword extraction assistant. "
+        "Extract 5-15 important research keywords from the user's query. "
+        "Return ONLY a JSON array of strings, nothing else. "
+        "Focus on: research topics, methods, technologies, concepts. "
+        "Ignore stopwords, articles, and generic words."
+    )
+    user_text = f"User's search query:\n{search_query}"
+    
+    resp = client.chat.completions.create(
+        model=settings.openai_chat_model,
+        messages=[
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": user_text},
+        ],
+        temperature=0.2,
+    )
+    
+    content = (resp.choices[0].message.content or "").strip()
+    import json
+    try:
+        keywords = json.loads(content)
+        if isinstance(keywords, list):
+            return [str(k).lower().strip() for k in keywords if str(k).strip()]
+    except json.JSONDecodeError:
+        pass
+    return []
+
+
 def generate_literature_review(topic_title: str, topic_description: str, papers: list[dict]) -> str:
     if not settings.openai_api_key:
         lines = [

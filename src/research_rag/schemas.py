@@ -38,6 +38,14 @@ class TopicResponse(BaseModel):
     description: str
 
 
+class KeywordExtractRequest(BaseModel):
+    query: str = Field(min_length=1)
+
+
+class KeywordExtractResponse(BaseModel):
+    keywords: list[str]
+
+
 class SearchRequest(BaseModel):
     topic_id: int
     query: str = Field(min_length=5)
@@ -45,6 +53,7 @@ class SearchRequest(BaseModel):
     search_mode: str = Field(default="live")
     use_personalization: bool = Field(default=True, description="Whether to apply user profile personalization")
     excluded_keywords: list[str] = Field(default_factory=list, description="Keyword filters to ignore for this search")
+    ai_extracted_keywords: list[str] = Field(default_factory=list, description="AI extracted keywords from the query")
 
 
 class UserProfileResponse(BaseModel):

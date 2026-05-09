@@ -75,6 +75,9 @@ export default function App() {
 
   const [userProfile, setUserProfile] = useState(null);
   const [usePersonalization, setUsePersonalization] = useState(true);
+  const [aiExtractedKeywords, setAiExtractedKeywords] = useState([]);
+  const [selectedKeywords, setSelectedKeywords] = useState([]);
+  const [isExtractingKeywords, setIsExtractingKeywords] = useState(false);
 
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
@@ -338,6 +341,7 @@ export default function App() {
         search_mode: "live",
         use_personalization: usePersonalization,
         excluded_keywords: excludedKeywords,
+        ai_extracted_keywords: selectedKeywords,
       });
       setResults(data.results || []);
     } catch (e) {
@@ -347,6 +351,34 @@ export default function App() {
       setIsLoading(false);
       setLoadingMessage("");
     }
+  }
+
+  async function extractKeywordsFromQuery() {
+    if (!query.trim() || !token) return;
+    setIsExtractingKeywords(true);
+    try {
+      const data = await api("/extract-keywords", "POST", token, { query });
+      setAiExtractedKeywords(data.keywords || []);
+      setSelectedKeywords(data.keywords || []);
+    } catch (e) {
+      console.error("Failed to extract keywords:", e.message);
+    } finally {
+      setIsExtractingKeywords(false);
+    }
+  }
+
+  function toggleKeyword(keyword) {
+    setSelectedKeywords((prev) => {
+      if (prev.includes(keyword)) {
+        return prev.filter((k) => k !== keyword);
+      }
+      return [...prev, keyword];
+    });
+  }
+
+  function removeKeyword(keyword) {
+    setSelectedKeywords((prev) => prev.filter((k) => k !== keyword));
+    setAiExtractedKeywords((prev) => prev.filter((k) => k !== keyword));
   }
 
   async function savePaper(item) {
@@ -730,13 +762,52 @@ export default function App() {
                   </div>
 
                   <div className="search-bar">
-                    <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Describe the research question" />
+                    <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { extractKeywordsFromQuery(); } }} placeholder="Describe the research question (Press Enter to extract keywords)" />
+                    <button 
+                      className="button button-secondary" 
+                      onClick={extractKeywordsFromQuery} 
+                      disabled={isExtractingKeywords || !query.trim()}
+                      style={{ whiteSpace: "nowrap" }}
+                    >
+                      {isExtractingKeywords ? "Extracting..." : "AI Extract"}
+                    </button>
                     <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
                     <div className="search-source-pill">Semantic Scholar + arXiv</div>
                     <button className="button button-primary" onClick={runSearch} disabled={isSearching}>
                       {isSearching ? "Searching..." : "Search"}
                     </button>
                   </div>
+                  {aiExtractedKeywords.length > 0 && (
+                    <div style={{ marginTop: "0.75rem", padding: "0.75rem", backgroundColor: "#e8f5e9", borderRadius: "4px", border: "1px solid #c8e6c9" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem" }}>
+                        <strong>AI Extracted Keywords:</strong>
+                        <span style={{ color: "#666", fontSize: "0.85rem" }}>(check/uncheck to include in search)</span>
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                        {aiExtractedKeywords.map((keyword) => (
+                          <div key={keyword} style={{ display: "inline-flex", alignItems: "center", gap: "0" }}>
+                            <label style={{ display: "flex", alignItems: "center", gap: "0.25rem", padding: "0.25rem 0.5rem", backgroundColor: selectedKeywords.includes(keyword) ? "#4caf50" : "#fff", border: "1px solid #4caf50", borderRight: "none", borderRadius: "4px 0 0 4px", cursor: "pointer", fontSize: "0.85rem", color: selectedKeywords.includes(keyword) ? "#fff" : "#333" }}>
+                              <input 
+                                type="checkbox" 
+                                checked={selectedKeywords.includes(keyword)}
+                                onChange={() => toggleKeyword(keyword)}
+                                style={{ display: "none" }}
+                              />
+                              {keyword}
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => removeKeyword(keyword)}
+                              title="Remove keyword"
+                              style={{ padding: "0.2rem 0.4rem", backgroundColor: selectedKeywords.includes(keyword) ? "#388e3c" : "#fff3cd", border: "1px solid #4caf50", borderLeft: "none", borderRadius: "0 4px 4px 0", fontSize: "0.8rem", cursor: "pointer", color: selectedKeywords.includes(keyword) ? "#fff" : "#666" }}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <div className="search-hint">Semantic search is scoped to the selected topic and returns ranked papers.</div>
                 </>
               ) : (

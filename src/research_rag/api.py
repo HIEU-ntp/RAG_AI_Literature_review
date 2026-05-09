@@ -19,12 +19,15 @@ from .models import (
     UserEvent,
     UserProfile,
 )
+from .clients.openai_client import extract_keywords
 from .schemas import (
     AdminUserResponse,
     AdminUserUpdateRequest,
     AnnotationRequest,
     AnnotationResponse,
     AuthResponse,
+    KeywordExtractRequest,
+    KeywordExtractResponse,
     LiteratureReviewRequest,
     LiteratureReviewResponse,
     LoginRequest,
@@ -399,6 +402,16 @@ def delete_topic(
     return {"status": "deleted", "topic_id": topic_id}
 
 
+@app.post("/extract-keywords", response_model=KeywordExtractResponse)
+def extract_keywords_endpoint(
+    payload: KeywordExtractRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> KeywordExtractResponse:
+    keywords = extract_keywords(payload.query)
+    return KeywordExtractResponse(keywords=keywords)
+
+
 @app.post("/search", response_model=SearchResponse)
 def search_topic(
     payload: SearchRequest,
@@ -424,6 +437,11 @@ def search_topic(
         event_type="search",
         query=payload.query,
     )
+
+    if payload.ai_extracted_keywords:
+        for keyword in payload.ai_extracted_keywords:
+            db.add(SearchLog(topic_id=topic.id, query=keyword))
+
     db.commit()
 
     rebuild_user_profile(db, current_user.id, topic.id)
