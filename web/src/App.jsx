@@ -2,11 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import bookLogo from "./assets/logo.png";
 import { useAuth } from "./contexts/AuthContext";
 
-const DEFAULT_API_BASE =
-  window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
-    ? "http://127.0.0.1:8080"
-    : "https://research-rag-760679907616.asia-southeast1.run.app";
-const API_BASE = import.meta.env.VITE_API_BASE || DEFAULT_API_BASE;
+const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
 
 async function api(path, method = "GET", token = "", body, params) {
   const query = params ? `?${new URLSearchParams(params).toString()}` : "";
