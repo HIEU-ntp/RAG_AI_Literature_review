@@ -18,7 +18,7 @@ env:
 
 jobs:
   build-and-deploy:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, phoenix-runner-02]
     if: github.event_name == 'push'
     
     permissions:
