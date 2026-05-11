@@ -5,6 +5,8 @@ import math
 import re
 from typing import TYPE_CHECKING, Optional
 
+from ..schemas import PaperProfile
+
 if TYPE_CHECKING:
     from ..schemas import QueryPlan
 
@@ -224,6 +226,85 @@ def keyword_overlap_score(text: str, terms: list[str]) -> float:
     return min(1.0, hits / max(1, len(terms)))
 
 
+def normalize_score(value: float | int | None) -> float:
+    try:
+        v = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if v > 1.0:
+        v = v / 100.0
+    return min(1.0, max(0.0, v))
+
+
+def paper_profile_to_search_text(paper_profile: PaperProfile) -> str:
+    parts = [
+        paper_profile.title,
+        paper_profile.problem,
+        paper_profile.task,
+        paper_profile.domain,
+        " ".join(paper_profile.methods or []),
+        " ".join(paper_profile.datasets or []),
+        " ".join(paper_profile.metrics or []),
+        " ".join(paper_profile.baselines or []),
+        " ".join(paper_profile.limitations or []),
+        " ".join(paper_profile.future_work or []),
+        " ".join(paper_profile.key_terms or []),
+    ]
+    return " ".join(p for p in parts if p).strip()
+
+
+def paper_profile_compressed_query(paper_profile: PaperProfile, max_len: int = 500) -> str:
+    base = paper_profile_to_search_text(paper_profile)
+    if not base:
+        return ""
+    return base[:max_len]
+
+
+def _cosine_vec(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(y * y for y in b) ** 0.5
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return max(0.0, min(1.0, dot / (na * nb)))
+
+
+RELATION_TERM_FIELDS: dict[str, list[str]] = {
+    "same_problem": ["problem", "task", "domain", "key_terms"],
+    "same_method": ["methods", "key_terms"],
+    "same_dataset": ["datasets"],
+    "improve_limitation": ["limitations", "future_work", "key_terms"],
+    "compare_baseline": ["baselines", "metrics", "datasets"],
+    "survey_background": ["task", "domain", "key_terms"],
+    "recent_extensions": ["methods", "future_work", "key_terms"],
+    "opposite_or_contrastive": ["limitations", "baselines", "key_terms"],
+}
+
+
+def _profile_field_terms(paper_profile: PaperProfile, field: str) -> list[str]:
+    if field == "problem":
+        return [paper_profile.problem] if paper_profile.problem else []
+    if field == "task":
+        return [paper_profile.task] if paper_profile.task else []
+    if field == "domain":
+        return [paper_profile.domain] if paper_profile.domain else []
+    if field == "key_terms":
+        return list(paper_profile.key_terms or [])
+    if field == "methods":
+        return list(paper_profile.methods or [])
+    if field == "datasets":
+        return list(paper_profile.datasets or [])
+    if field == "metrics":
+        return list(paper_profile.metrics or [])
+    if field == "baselines":
+        return list(paper_profile.baselines or [])
+    if field == "limitations":
+        return list(paper_profile.limitations or [])
+    if field == "future_work":
+        return list(paper_profile.future_work or [])
+    return []
+
+
 def facet_coverage_from_matches(
     matched_variants: list[dict],
     facet_names: list[str],
@@ -237,33 +318,46 @@ def facet_coverage_from_matches(
 
 def compute_relation_match_score(
     paper_text: str,
-    paper_profile: "PaperProfile",
+    paper_profile: PaperProfile,
     relation_types: list[str] | None,
+    paper_year: str | int | None = None,
 ) -> float:
     if not relation_types:
         return 0.5
-    scores: list[float] = []
     pt = (paper_text or "").lower()
+    recency = compute_recency_score(paper_year)
+    scores: list[float] = []
     for rt in relation_types:
-        r = str(rt).lower()
-        s = 0.0
-        if r in ("same_dataset", "same_method", "same_problem"):
-            for block in (paper_profile.datasets, paper_profile.methods, [paper_profile.problem, paper_profile.task]):
-                if isinstance(block, list):
-                    s = max(s, keyword_overlap_score(pt, [str(x) for x in block]))
-                elif block:
-                    s = max(s, keyword_overlap_score(pt, [str(block)]))
-        elif r in ("improve_limitation", "compare_baseline", "opposite_or_contrastive"):
-            s = keyword_overlap_score(pt, paper_profile.limitations + paper_profile.future_work + paper_profile.baselines)
-        elif r in ("survey_background",):
-            s = 1.0 if any(x in pt for x in ("survey", "review", "overview", "taxonomy")) else 0.2
-        elif r in ("recent_extensions",):
-            s = 0.5
+        r = str(rt).lower().strip()
+        if r == "survey_background":
+            survey_hit = any(
+                x in pt for x in ("survey", "review", "overview", "taxonomy", "literature review", "systematic")
+            )
+            base = 0.85 if survey_hit else 0.22
+            survey_terms: list[str] = []
+            for f in RELATION_TERM_FIELDS.get(r, ["task", "domain", "key_terms"]):
+                survey_terms.extend(str(t) for t in _profile_field_terms(paper_profile, f) if t)
+            if survey_terms:
+                base = max(base, keyword_overlap_score(pt, survey_terms[:50]))
+            scores.append(min(1.0, base))
+            continue
+        if r == "recent_extensions":
+            terms: list[str] = []
+            for f in RELATION_TERM_FIELDS.get(r, ["methods", "future_work", "key_terms"]):
+                terms.extend(str(t) for t in _profile_field_terms(paper_profile, f) if t)
+            kw = keyword_overlap_score(pt, terms[:50]) if terms else 0.0
+            scores.append(min(1.0, 0.55 * kw + 0.45 * recency))
+            continue
+        fields = RELATION_TERM_FIELDS.get(r, ["problem", "key_terms"])
+        terms = []
+        for f in fields:
+            terms.extend(str(t) for t in _profile_field_terms(paper_profile, f) if t)
+        s = keyword_overlap_score(pt, terms[:60]) if terms else 0.0
         scores.append(min(1.0, s))
     return sum(scores) / max(1, len(scores))
 
 
-def paper_profile_match_score(paper_text: str, paper_profile: "PaperProfile") -> float:
+def paper_profile_match_score(paper_text: str, paper_profile: PaperProfile) -> float:
     terms: list[str] = []
     for block in (
         paper_profile.methods,
@@ -281,6 +375,22 @@ def paper_profile_match_score(paper_text: str, paper_profile: "PaperProfile") ->
     return keyword_overlap_score(paper_text, terms[:80])
 
 
+def paper_profile_combined_score(paper_text: str, paper_profile: PaperProfile) -> float:
+    kw = paper_profile_match_score(paper_text, paper_profile)
+    pv = paper_profile_to_search_text(paper_profile).strip()
+    if len(pv) < 20:
+        return kw
+    try:
+        from ..clients.openai_client import embed_text
+
+        prof_vec = embed_text(pv[:8000])
+        doc_vec = embed_text((paper_text or "")[:8000])
+        cos = _cosine_vec(prof_vec, doc_vec)
+        return min(1.0, 0.5 * kw + 0.5 * cos)
+    except Exception:
+        return kw
+
+
 def score_variant_components(
     *,
     paper: dict,
@@ -291,23 +401,38 @@ def score_variant_components(
     ai_extracted_keywords: list[str] | None,
     use_personalization: bool,
     search_mode: str,
-    paper_profile: Optional["PaperProfile"] = None,
+    paper_profile: Optional[PaperProfile] = None,
     relation_types: list[str] | None = None,
 ) -> tuple[float, dict]:
     from ..schemas import ScoreBreakdown
 
     paper_text = f"{paper.get('title', '')} {paper.get('abstract', '')}"
     oq = (original_query or "").strip()
-    original_score = keyword_overlap_score(paper_text, [oq]) if oq else 0.0
-
-    expanded_score = 0.0
+    oq_l = oq.lower()
+    orig_sem = 0.0
+    exp_sem = 0.0
     for m in matched_variants:
-        mq = str(m.get("query", ""))
-        if mq.lower() == oq.lower():
-            continue
-        w = float(m.get("priority", 0.7) or 0.7)
-        s = keyword_overlap_score(paper_text, mq.split()) if mq else 0.0
-        expanded_score = max(expanded_score, min(1.0, w * s + s * 0.3))
+        mq = str(m.get("query", "")).strip()
+        sc = normalize_score(m.get("score"))
+        t = str(m.get("type", "")).lower()
+        if mq.lower() == oq_l or t == "original":
+            w = float(m.get("priority", 1.0) or 1.0)
+            orig_sem = max(orig_sem, min(1.0, w * sc))
+        else:
+            w = float(m.get("priority", 0.7) or 0.7)
+            exp_sem = max(exp_sem, min(1.0, w * sc + sc * 0.15))
+
+    original_score = orig_sem if orig_sem > 0 else (keyword_overlap_score(paper_text, [oq]) if oq else 0.0)
+
+    expanded_score = exp_sem
+    if exp_sem <= 0.0:
+        for m in matched_variants:
+            mq = str(m.get("query", "")).strip()
+            if mq.lower() == oq_l:
+                continue
+            w = float(m.get("priority", 0.7) or 0.7)
+            s = keyword_overlap_score(paper_text, mq.split()) if mq else 0.0
+            expanded_score = max(expanded_score, min(1.0, w * s + s * 0.3))
 
     facet_names = [f.name for f in query_plan.research_intent.facets] if query_plan.research_intent.facets else [
         "problem",
@@ -334,10 +459,13 @@ def score_variant_components(
     keyword_s = keyword_overlap_score(paper_text, kw_terms[:40])
 
     recency = compute_recency_score(paper.get("year"))
+    use_paper = paper_profile is not None and search_mode in ("paper_aware", "hybrid")
 
-    if search_mode == "paper_aware" and paper_profile is not None:
-        pp_s = paper_profile_match_score(paper_text, paper_profile)
-        rel_s = compute_relation_match_score(paper_text, paper_profile, relation_types)
+    if use_paper:
+        pp_s = paper_profile_combined_score(paper_text, paper_profile)
+        rel_s = compute_relation_match_score(
+            paper_text, paper_profile, relation_types, paper_year=paper.get("year")
+        )
         final = compute_mode3_score(
             original_query_score=original_score,
             expanded_query_score=expanded_score,
@@ -347,7 +475,7 @@ def score_variant_components(
             recency_score=recency,
         )
         bd = ScoreBreakdown(
-            mode="paper_aware",
+            mode=search_mode,
             original_query_score=original_score,
             expanded_query_score=expanded_score,
             paper_profile_score=pp_s,
@@ -368,7 +496,7 @@ def score_variant_components(
         recency_score=recency,
     )
     bd = ScoreBreakdown(
-        mode="llm_text",
+        mode=search_mode,
         original_query_score=original_score,
         expanded_query_score=expanded_score,
         facet_coverage_score=facet_cov,
