@@ -505,7 +505,12 @@ def delete_topic(
     db.query(UserEvent).filter(UserEvent.topic_id == topic_id).delete(
         synchronize_session=False
     )
-    # Skip user_profiles deletion - table might not have topic_id column
+    db.query(QueryPlanLog).filter(QueryPlanLog.topic_id == topic_id).delete(
+        synchronize_session=False
+    )
+    db.query(PaperContext).filter(PaperContext.topic_id == topic_id).delete(
+        synchronize_session=False
+    )
     # The records will remain but won't block topic deletion
     
     # Then delete the topic

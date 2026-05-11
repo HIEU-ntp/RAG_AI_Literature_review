@@ -798,9 +798,9 @@ export default function App() {
   }
 
   async function savePaper(item) {
+    setIsLoading(true);
+    setLoadingMessage("Saving paper...");
     try {
-      setIsLoading(true);
-      setLoadingMessage("Saving paper...");
       await api("/reading-list/save", "POST", token, {
         topic_id: selectedTopicId,
         ...item,
@@ -809,10 +809,9 @@ export default function App() {
       await refreshReadingList();
     } catch (e) {
       setErrorWithToast(e.message);
-    } finally {
-      setIsLoading(false);
-      setLoadingMessage("");
     }
+    setIsLoading(false);
+    setLoadingMessage("");
   }
 
   async function saveAnnotation(itemId) {
