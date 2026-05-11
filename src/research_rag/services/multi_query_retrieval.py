@@ -1,16 +1,21 @@
 """Multi-Query Retrieval Service - Execute retrieval with multiple query variants."""
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
+from ..clients.openai_client import embed_text
 from ..schemas import PaperProfile, QueryPlan
 from ..services.live_retrieval import live_candidate_search
 from ..services.search_scoring import (
     contains_excluded_terms,
     paper_dedupe_key,
     paper_profile_compressed_query,
+    paper_profile_to_search_text,
     score_variant_components,
 )
+
+_log = logging.getLogger(__name__)
 
 
 def _scale_breakdown_to_display(bd: dict) -> dict:
@@ -64,6 +69,7 @@ def planned_multi_query_search(
                 query=variant.query,
                 topic_description=topic_description,
                 source_limit=max_candidates_per_query,
+                append_topic_description=False,
             )
         except Exception as e:
             print(f"Warning: Query variant '{variant.query}' failed: {e}")
@@ -105,6 +111,7 @@ def planned_multi_query_search(
                 query=cq,
                 topic_description=topic_description,
                 source_limit=max_candidates_per_query,
+                append_topic_description=False,
             )
         except Exception as e:
             print(f"Warning: Paper profile compressed query failed: {e}")
@@ -142,6 +149,7 @@ def planned_multi_query_search(
                 query=fallback_q,
                 topic_description=topic_description,
                 source_limit=max_candidates_per_query,
+                append_topic_description=True,
             )
         except Exception as e:
             print(f"Warning: Fallback query failed: {e}")
@@ -171,6 +179,16 @@ def planned_multi_query_search(
                     entry["abstract"] = nab
                 entry.setdefault("matched_query_variants", []).append(match_entry)
 
+    profile_embedding: list[float] | None = None
+    if paper_profile is not None and search_mode in ("paper_aware", "hybrid"):
+        pt = paper_profile_to_search_text(paper_profile).strip()
+        if len(pt) >= 20:
+            try:
+                profile_embedding = embed_text(pt[:8000])
+                _log.debug("Precomputed paper profile embedding once for scoring pass")
+            except Exception as exc:
+                _log.warning("Paper profile embedding precompute failed: %s", exc)
+
     tp = topic_profile if use_personalization else {}
     candidates_list = list(pool.values())
     for c in candidates_list:
@@ -191,6 +209,7 @@ def planned_multi_query_search(
             search_mode=search_mode,
             paper_profile=eff_profile,
             relation_types=relation_types,
+            paper_profile_embedding=profile_embedding,
         )
         c["relevance_score"] = round(float(final) * 100, 2)
         c["score_breakdown"] = _scale_breakdown_to_display(breakdown)
@@ -278,6 +297,15 @@ def hybrid_planned_search(
             ex.setdefault("matched_query_variants", []).extend(p.get("matched_query_variants") or [])
 
     out = list(pool.values())
+    profile_embedding: list[float] | None = None
+    if paper_profile is not None:
+        pt = paper_profile_to_search_text(paper_profile).strip()
+        if len(pt) >= 20:
+            try:
+                profile_embedding = embed_text(pt[:8000])
+            except Exception as exc:
+                _log.warning("Hybrid paper profile embedding precompute failed: %s", exc)
+
     tp = topic_profile if use_personalization else {}
     for c in out:
         mv = c.get("matched_query_variants") or []
@@ -292,6 +320,7 @@ def hybrid_planned_search(
             search_mode="hybrid",
             paper_profile=paper_profile,
             relation_types=relation_types,
+            paper_profile_embedding=profile_embedding,
         )
         c["relevance_score"] = round(float(final) * 100, 2)
         bd = _scale_breakdown_to_display(breakdown)
