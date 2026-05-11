@@ -67,8 +67,18 @@ def search_similar(query_vector: list[float], limit: int = 20, collection: str |
     if filter is not None:
         body["filter"] = filter
 
-    response = requests.post(search_url, json=body)
-    response.raise_for_status()
+    headers: dict[str, str] = {}
+    if settings.qdrant_api_key:
+        headers["api-key"] = settings.qdrant_api_key
+
+    try:
+        response = requests.post(search_url, json=body, headers=headers, timeout=30)
+        response.raise_for_status()
+    except requests.HTTPError as exc:
+        raise RuntimeError(
+            f"Qdrant search failed for collection={coll}: "
+            f"{response.status_code} {(response.text or '')[:500]}"
+        ) from exc
 
     results = response.json().get("result", [])
     return [{"score": hit.get("score"), "payload": hit.get("payload")} for hit in results]
