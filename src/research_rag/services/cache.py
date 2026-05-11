@@ -138,9 +138,8 @@ def invalidate_user_cache(user_id: int) -> None:
     Invalidate all cached results for a user.
     Useful when user profile changes.
     """
-    to_delete = [
-        k for k in _cache._storage.keys() if k.startswith(f"search:{user_id}:")
-    ]
+    prefixes = (f"search:{user_id}:", f"live_search:{user_id}:")
+    to_delete = [k for k in _cache._storage.keys() if any(k.startswith(p) for p in prefixes)]
     for k in to_delete:
         _cache.delete(k)
 

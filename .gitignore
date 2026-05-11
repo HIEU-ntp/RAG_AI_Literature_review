@@ -1,5 +1,9 @@
 # Environment
 .env
+.env.*
+!.env.example
+web/.env.local
+web/.env.production
 
 # Python
 __pycache__/
@@ -12,11 +16,12 @@ build/
 .pytest_cache/
 .mypy_cache/
 *.db
+*.sqlite
+*.sqlite3
 node_modules/
 web/dist/
 
 # OS
 .DS_Store
 
-# AI logs — tracked structure, ignored content
-.ai-log/*.jsonl
+.ai-log/

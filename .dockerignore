@@ -6,7 +6,12 @@ __pycache__/
 dist/
 build/
 *.db
+*.sqlite
+*.sqlite3
 .env
+.env.*
+web/.env.local
+web/.env.production
 .env.local
 .DS_Store
 .pytest_cache/

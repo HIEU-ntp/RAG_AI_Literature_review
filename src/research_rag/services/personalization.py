@@ -374,6 +374,7 @@ def personalize_ranked_results(ranked: list[dict], topic_profile: dict, base_wei
 
         item["relevance_score"] = round(final_score, 2)
         item["score_breakdown"] = {
+            "mode": "simple_live",
             "base_score": round(base_score, 2),
             "embedding_score": round(emb_score, 2),
             "keyword_score": round(kw_score, 2),
@@ -382,8 +383,8 @@ def personalize_ranked_results(ranked: list[dict], topic_profile: dict, base_wei
                 "base": base_weight,
                 "embedding": emb_weight,
                 "keyword": kw_weight,
-                "ai_keyword": ai_kw_weight
-            }
+                "ai_keyword": ai_kw_weight,
+            },
         }
 
     ranked.sort(key=lambda x: float(x.get("relevance_score", 0.0)), reverse=True)

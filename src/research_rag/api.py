@@ -1,6 +1,7 @@
 import json
 import sys
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, UploadFile, File
+from pydantic import ValidationError
 from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
@@ -12,6 +13,8 @@ from .deps import get_current_user, require_admin
 from .models import (
     Annotation,
     Paper,
+    PaperContext,
+    QueryPlanLog,
     ReadingListItem,
     ResearchTopic,
     SearchLog,
@@ -33,7 +36,12 @@ from .schemas import (
     LiteratureReviewResponse,
     LoginRequest,
     MeResponse,
+    PaperContextResponse,
+    PaperProfile,
     PaperResult,
+    QueryPlan,
+    QueryPlanRequest,
+    QueryPlanResponse,
     ReadingItemResponse,
     RegisterRequest,
     SaveReadingRequest,
@@ -48,8 +56,17 @@ from .schemas import (
 from .services.citations import to_apa, to_bibtex
 from .services.literature_review import build_saved_paper_review
 from .services.live_retrieval import live_rag_search
-from .services.personalization import get_topic_profile
-from .services.personalization import block_profile_keyword, load_user_profile, log_user_event, rebuild_user_profile
+from .services.multi_query_retrieval import planned_multi_query_search, hybrid_planned_search
+from .services.paper_context import extract_pdf_text_from_upload, validate_pdf_file
+from .services.personalization import (
+    block_profile_keyword,
+    get_topic_profile,
+    load_user_profile,
+    log_user_event,
+    rebuild_user_profile,
+)
+from .services.search_scoring import contains_excluded_terms
+from .services.query_planning import build_fallback_query_plan, build_query_plan, extract_paper_profile
 from .clients.openai_client import summarize_relevance
 from .settings import settings
 
@@ -474,6 +491,114 @@ def extract_keywords_endpoint(
     return KeywordExtractResponse(keywords=keywords)
 
 
+def _get_paper_context_for_user(
+    *,
+    db: Session,
+    current_user: User,
+    topic: ResearchTopic,
+    paper_context_id: int,
+) -> PaperContext:
+    row = (
+        db.query(PaperContext)
+        .filter(
+            PaperContext.id == paper_context_id,
+            PaperContext.user_id == current_user.id,
+            PaperContext.topic_id == topic.id,
+        )
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Paper context not found for this user and topic.")
+    return row
+
+
+def _load_or_extract_paper_profile(
+    *,
+    db: Session,
+    current_user: User,
+    topic: ResearchTopic,
+    paper_context_id: int,
+) -> PaperProfile:
+    paper_context_row = _get_paper_context_for_user(
+        db=db,
+        current_user=current_user,
+        topic=topic,
+        paper_context_id=paper_context_id,
+    )
+    paper_profile: PaperProfile | None = None
+    raw_prof = (paper_context_row.paper_profile_json or "").strip()
+    if raw_prof and raw_prof != "{}":
+        try:
+            paper_profile = PaperProfile.model_validate(json.loads(raw_prof))
+        except Exception:
+            paper_profile = None
+    if paper_profile is None:
+        try:
+            paper_profile = extract_paper_profile(
+                topic_title=topic.title,
+                topic_description=topic.description,
+                filename=paper_context_row.filename,
+                pdf_text=paper_context_row.extracted_text,
+            )
+            paper_context_row.paper_profile_json = paper_profile.model_dump_json()
+            db.commit()
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to extract paper profile: {e}") from e
+    return paper_profile
+
+
+def _query_plan_log_payload(
+    plan: QueryPlan,
+    mode: str,
+    paper_context_id: int | None,
+    *,
+    clarifying_answers: dict | None = None,
+    relation_types: list[str] | None = None,
+) -> str:
+    data = plan.model_dump(mode="json")
+    data["mode"] = mode
+    data["paper_context_id"] = paper_context_id
+    data["clarifying_answers"] = clarifying_answers or {}
+    data["relation_types"] = list(relation_types or [])
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _query_plan_from_payload_or_llm(
+    *,
+    payload: SearchRequest,
+    topic: ResearchTopic,
+    search_mode: str,
+    paper_profile: PaperProfile | None,
+    relation_types: list[str],
+    response_warnings: list[str],
+) -> QueryPlan:
+    ov = payload.query_plan_override
+    if ov is not None:
+        try:
+            plan = QueryPlan.model_validate(ov)
+        except ValidationError as e:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid query_plan_override: {e}",
+            ) from e
+        return plan
+    try:
+        return build_query_plan(
+            topic_title=topic.title,
+            topic_description=topic.description,
+            original_query=payload.query,
+            search_mode=search_mode,
+            paper_profile=paper_profile,
+            clarifying_answers=payload.clarifying_answers or {},
+            relation_types=relation_types,
+            max_query_variants=payload.max_query_variants,
+        )
+    except Exception as e:
+        print(f"Query planning failed ({search_mode}): {e}")
+        response_warnings.append("LLM query planning failed; using fallback plan.")
+        return build_fallback_query_plan(original_query=payload.query, topic_description=topic.description)
+
+
 @app.post("/search", response_model=SearchResponse)
 def search_topic(
     payload: SearchRequest,
@@ -502,42 +627,223 @@ def search_topic(
 
     db.commit()
 
-    # Only rebuild user profile from user's saved papers and annotations, NOT from AI extracted keywords
     rebuild_user_profile(db, current_user.id, topic.id)
     db.commit()
-    
-    # Get topic profile for scoring (includes annotation keywords from saved papers)
+
     topic_profile = get_topic_profile(db, topic.id, current_user.id) if payload.use_personalization else {"keywords": {}, "embedding": []}
-    
-    # Add AI extracted keywords to topic profile for scoring (35% weight)
+
     if payload.ai_extracted_keywords:
         topic_profile["ai_extracted_keywords"] = payload.ai_extracted_keywords
-    
-    # Apply excluded keywords to topic profile
+
     if payload.excluded_keywords:
         excluded = {keyword.strip().lower() for keyword in payload.excluded_keywords if keyword and keyword.strip()}
         if excluded:
-            topic_profile = {
-                "keywords": {
-                    keyword: weight
-                    for keyword, weight in (topic_profile.get("keywords") or {}).items()
-                    if keyword.strip().lower() not in excluded
-                },
-                "embedding": topic_profile.get("embedding") or [],
+            filtered_keywords = {
+                keyword: weight
+                for keyword, weight in (topic_profile.get("keywords") or {}).items()
+                if keyword.strip().lower() not in excluded
             }
+            topic_profile = {**topic_profile, "keywords": filtered_keywords}
 
-    results = live_rag_search(
-        query=payload.query,
-        topic_description=topic.description,
-        top_k=payload.top_k,
-        topic_profile=topic_profile,
-        user_id=current_user.id,
-        topic_id=topic.id,
-    )
+    results: list = []
+    query_plan_out = None
+    response_warnings: list[str] = []
+    effective_mode = payload.search_mode
 
-    # Build response with safe defaults for optional fields
+    if payload.search_mode == "simple_live" and not payload.use_query_planning:
+        ex_kw = payload.excluded_keywords or []
+        fetch_k = payload.top_k
+        if ex_kw:
+            fetch_k = min(50, max(payload.top_k * 3, payload.top_k))
+        raw_live = live_rag_search(
+            query=payload.query,
+            topic_description=topic.description,
+            top_k=fetch_k,
+            topic_profile=topic_profile,
+            user_id=current_user.id,
+            topic_id=topic.id,
+        )
+        if ex_kw:
+            filtered_live = [p for p in raw_live if not contains_excluded_terms(p, ex_kw)]
+            results = filtered_live[: payload.top_k]
+        else:
+            results = raw_live[: payload.top_k]
+
+    elif payload.search_mode == "llm_text" or (payload.search_mode == "simple_live" and payload.use_query_planning):
+        effective_mode = "llm_text"
+        query_plan_out = _query_plan_from_payload_or_llm(
+            payload=payload,
+            topic=topic,
+            search_mode="llm_text",
+            paper_profile=None,
+            relation_types=[],
+            response_warnings=response_warnings,
+        )
+
+        db.add(
+            QueryPlanLog(
+                user_id=current_user.id,
+                topic_id=topic.id,
+                plan_json=_query_plan_log_payload(
+                    query_plan_out,
+                    "llm_text",
+                    None,
+                    clarifying_answers=payload.clarifying_answers,
+                    relation_types=[],
+                ),
+                original_query=payload.query,
+                search_mode="llm_text",
+            )
+        )
+        db.commit()
+
+        results = planned_multi_query_search(
+            query_plan=query_plan_out,
+            topic_description=topic.description,
+            original_query=payload.query,
+            top_k=payload.top_k,
+            topic_id=topic.id,
+            user_id=current_user.id,
+            use_personalization=payload.use_personalization,
+            paper_profile=None,
+            search_mode="llm_text",
+            max_candidates_per_query=payload.max_candidates_per_query,
+            excluded_keywords=payload.excluded_keywords,
+            ai_extracted_keywords=payload.ai_extracted_keywords,
+            topic_profile=topic_profile,
+            relation_types=[],
+        )
+        response_warnings.extend(query_plan_out.warnings or [])
+
+    elif payload.search_mode == "paper_aware":
+        if not payload.paper_context_id:
+            raise HTTPException(status_code=400, detail="paper_context_id is required for paper_aware mode.")
+
+        paper_profile = _load_or_extract_paper_profile(
+            db=db,
+            current_user=current_user,
+            topic=topic,
+            paper_context_id=payload.paper_context_id,
+        )
+
+        query_plan_out = _query_plan_from_payload_or_llm(
+            payload=payload,
+            topic=topic,
+            search_mode="paper_aware",
+            paper_profile=paper_profile,
+            relation_types=[str(x) for x in (payload.relation_types or [])],
+            response_warnings=response_warnings,
+        )
+
+        db.add(
+            QueryPlanLog(
+                user_id=current_user.id,
+                topic_id=topic.id,
+                plan_json=_query_plan_log_payload(
+                    query_plan_out,
+                    "paper_aware",
+                    payload.paper_context_id,
+                    clarifying_answers=payload.clarifying_answers,
+                    relation_types=[str(x) for x in (payload.relation_types or [])],
+                ),
+                original_query=payload.query,
+                search_mode="paper_aware",
+            )
+        )
+        db.commit()
+
+        results = planned_multi_query_search(
+            query_plan=query_plan_out,
+            topic_description=topic.description,
+            original_query=payload.query,
+            top_k=payload.top_k,
+            topic_id=topic.id,
+            user_id=current_user.id,
+            use_personalization=payload.use_personalization,
+            paper_profile=paper_profile,
+            search_mode="paper_aware",
+            max_candidates_per_query=payload.max_candidates_per_query,
+            excluded_keywords=payload.excluded_keywords,
+            ai_extracted_keywords=payload.ai_extracted_keywords,
+            topic_profile=topic_profile,
+            relation_types=[str(x) for x in (payload.relation_types or [])],
+        )
+        response_warnings.extend(query_plan_out.warnings or [])
+
+    elif payload.search_mode == "hybrid":
+        effective_mode = "hybrid"
+        hybrid_paper: PaperProfile | None = None
+        hybrid_ctx_id: int | None = None
+        hybrid_relations: list[str] = []
+        if payload.paper_context_id:
+            hybrid_paper = _load_or_extract_paper_profile(
+                db=db,
+                current_user=current_user,
+                topic=topic,
+                paper_context_id=payload.paper_context_id,
+            )
+            hybrid_ctx_id = payload.paper_context_id
+            hybrid_relations = [str(x) for x in (payload.relation_types or [])]
+        query_plan_out = _query_plan_from_payload_or_llm(
+            payload=payload,
+            topic=topic,
+            search_mode="hybrid",
+            paper_profile=hybrid_paper,
+            relation_types=hybrid_relations,
+            response_warnings=response_warnings,
+        )
+
+        db.add(
+            QueryPlanLog(
+                user_id=current_user.id,
+                topic_id=topic.id,
+                plan_json=_query_plan_log_payload(
+                    query_plan_out,
+                    "hybrid",
+                    hybrid_ctx_id,
+                    clarifying_answers=payload.clarifying_answers,
+                    relation_types=hybrid_relations,
+                ),
+                original_query=payload.query,
+                search_mode="hybrid",
+            )
+        )
+        db.commit()
+
+        results = hybrid_planned_search(
+            query_plan=query_plan_out,
+            topic_description=topic.description,
+            original_query=payload.query,
+            top_k=payload.top_k,
+            topic_id=topic.id,
+            user_id=current_user.id,
+            use_personalization=payload.use_personalization,
+            paper_profile=hybrid_paper,
+            max_candidates_per_query=payload.max_candidates_per_query,
+            excluded_keywords=payload.excluded_keywords,
+            ai_extracted_keywords=payload.ai_extracted_keywords,
+            topic_profile=topic_profile,
+            relation_types=hybrid_relations,
+        )
+        response_warnings.extend(query_plan_out.warnings or [])
+
+    else:
+        results = live_rag_search(
+            query=payload.query,
+            topic_description=topic.description,
+            top_k=payload.top_k,
+            topic_profile=topic_profile,
+            user_id=current_user.id,
+            topic_id=topic.id,
+        )
+
     paper_results = []
     for item in results:
+        sb = item.get("score_breakdown") or {}
+        try:
+            score_model = ScoreBreakdown.model_validate(sb) if isinstance(sb, dict) else ScoreBreakdown()
+        except Exception:
+            score_model = ScoreBreakdown()
         paper_results.append(
             PaperResult(
                 provider=item.get("provider", ""),
@@ -548,15 +854,22 @@ def search_topic(
                 authors=item.get("authors", ""),
                 url=item.get("url", ""),
                 venue=item.get("venue", ""),
-                relevance_score=item.get("relevance_score", 0.0),
-                relevance_summary="",  # Removed from search, only computed on save
+                relevance_score=float(item.get("relevance_score", 0.0)),
+                relevance_summary="",
                 citation_bibtex=item.get("citation_bibtex", ""),
                 matched_chunk=item.get("matched_chunk", ""),
                 matched_chunk_count=int(item.get("matched_chunk_count", 0) or 0),
-                score_breakdown=item.get("score_breakdown", {}),
+                score_breakdown=score_model,
+                matched_query_variants=list(item.get("matched_query_variants") or []),
             )
         )
-    return SearchResponse(query=payload.query, results=paper_results)
+    return SearchResponse(
+        query=payload.query,
+        results=paper_results,
+        search_mode=effective_mode,
+        query_plan=query_plan_out,
+        warnings=response_warnings,
+    )
 
 
 @app.post("/reading-list/save", response_model=ReadingItemResponse)
@@ -873,3 +1186,151 @@ def update_topic_review(
     db.commit()
     db.refresh(topic)
     return TopicResponse(id=topic.id, title=topic.title, description=topic.description, review=topic.review or "")
+
+
+# Query Planning Endpoints
+
+@app.post("/query-plan", response_model=QueryPlanResponse)
+def create_query_plan(
+    payload: QueryPlanRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> QueryPlanResponse:
+    """Create a query plan preview before search."""
+    topic = db.query(ResearchTopic).filter(
+        ResearchTopic.id == payload.topic_id,
+        ResearchTopic.user_id == current_user.id,
+    ).first()
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+
+    if payload.search_mode == "paper_aware" and not payload.paper_context_id:
+        raise HTTPException(status_code=400, detail="paper_context_id is required for paper_aware mode.")
+
+    preview_paper: PaperProfile | None = None
+    preview_ctx: int | None = None
+    if payload.search_mode == "paper_aware" and payload.paper_context_id:
+        preview_paper = _load_or_extract_paper_profile(
+            db=db,
+            current_user=current_user,
+            topic=topic,
+            paper_context_id=payload.paper_context_id,
+        )
+        preview_ctx = payload.paper_context_id
+    elif payload.search_mode == "hybrid" and payload.paper_context_id:
+        preview_paper = _load_or_extract_paper_profile(
+            db=db,
+            current_user=current_user,
+            topic=topic,
+            paper_context_id=payload.paper_context_id,
+        )
+        preview_ctx = payload.paper_context_id
+
+    relation_types = [str(x) for x in (payload.relation_types or [])]
+
+    try:
+        plan = build_query_plan(
+            topic_title=topic.title,
+            topic_description=topic.description,
+            original_query=payload.original_query,
+            search_mode=payload.search_mode,
+            paper_profile=preview_paper,
+            clarifying_answers=payload.clarifying_answers or {},
+            relation_types=relation_types,
+            max_query_variants=payload.max_query_variants,
+        )
+    except Exception as e:
+        plan = build_fallback_query_plan(
+            original_query=payload.original_query,
+            topic_description=topic.description,
+        )
+        plan.warnings.append(f"Query planning error: {e}")
+
+    db.add(
+        QueryPlanLog(
+            user_id=current_user.id,
+            topic_id=topic.id,
+            plan_json=_query_plan_log_payload(
+                plan,
+                payload.search_mode,
+                preview_ctx,
+                clarifying_answers=payload.clarifying_answers,
+                relation_types=relation_types,
+            ),
+            original_query=payload.original_query,
+            search_mode=payload.search_mode,
+        )
+    )
+    db.commit()
+
+    return QueryPlanResponse(plan=plan)
+
+
+@app.post("/paper-context/upload", response_model=PaperContextResponse)
+def upload_paper_context(
+    topic_id: int = Query(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> PaperContextResponse:
+    """Upload a PDF paper for context-aware search."""
+    topic = db.query(ResearchTopic).filter(
+        ResearchTopic.id == topic_id,
+        ResearchTopic.user_id == current_user.id,
+    ).first()
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No filename provided")
+    
+    try:
+        # Read file content
+        file_content = file.file.read()
+        file.file.seek(0)  # Reset for potential retry
+        
+        # Validate PDF
+        is_valid, error_msg = validate_pdf_file(file_content, file.filename or "")
+        if not is_valid:
+            raise HTTPException(status_code=400, detail=error_msg)
+        
+        # Extract text
+        extracted_text = extract_pdf_text_from_upload(file_content, file.filename or "")
+        
+        if not extracted_text or len(extracted_text.strip()) < 500:
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded PDF does not contain enough extractable text (minimum ~500 characters).",
+            )
+
+        paper_profile = extract_paper_profile(
+            topic_title=topic.title,
+            topic_description=topic.description,
+            filename=file.filename or "unknown.pdf",
+            pdf_text=extracted_text,
+        )
+
+        paper_ctx = PaperContext(
+            user_id=current_user.id,
+            topic_id=topic.id,
+            filename=file.filename or "unknown.pdf",
+            extracted_text=extracted_text,
+            paper_profile_json=paper_profile.model_dump_json(),
+        )
+        
+        db.add(paper_ctx)
+        db.commit()
+        db.refresh(paper_ctx)
+        
+        return PaperContextResponse(
+            id=paper_ctx.id,
+            topic_id=paper_ctx.topic_id,
+            filename=paper_ctx.filename,
+            extracted_text_length=len(paper_ctx.extracted_text),
+            created_at=paper_ctx.created_at,
+        )
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"PDF upload failed: {str(e)}")

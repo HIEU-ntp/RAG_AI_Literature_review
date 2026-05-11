@@ -35,6 +35,105 @@ async function api(path, method = "GET", token = "", body, params) {
   return data;
 }
 
+const WEIGHT_TO_SCORE_FIELD = {
+  base: "base_score",
+  embedding: "embedding_score",
+  keyword: "keyword_score",
+  ai_keyword: "ai_keyword_score",
+  original: "original_query_score",
+  expanded: "expanded_query_score",
+  facet: "facet_coverage_score",
+  topic: "topic_profile_score",
+  recency: "recency_score",
+  paper: "paper_profile_score",
+  relation: "relation_score",
+};
+
+function formatScoreFormula(weights) {
+  if (!weights || typeof weights !== "object" || Object.keys(weights).length === 0) return null;
+  return Object.entries(weights)
+    .map(([name, w]) => `${(Number(w) * 100).toFixed(0)}% × ${name}`)
+    .join(" + ");
+}
+
+function hasUnansweredClarifyingQuestions(plan, answers) {
+  return (plan?.clarifying_questions || []).some((q) => {
+    const value = answers[q.id];
+    if (Array.isArray(value)) {
+      return value.length === 0;
+    }
+    return !value || String(value).trim().length === 0;
+  });
+}
+
+function initVariantIndicesFromPlan(plan) {
+  const n = (plan?.query_variants || []).length;
+  return Array.from({ length: n }, (_, i) => i);
+}
+
+function ClarifyingAnswerField({ q, clarifyingAnswers, setClarifyingAnswers }) {
+  const type = q.expected_answer_type || "free_text";
+  const options = q.options || [];
+  const id = q.id;
+  if (type === "single_choice" && options.length > 0) {
+    return (
+      <select
+        className="field"
+        style={{ marginTop: "4px", width: "100%", maxWidth: "480px" }}
+        value={clarifyingAnswers[id] || ""}
+        onChange={(e) =>
+          setClarifyingAnswers((prev) => ({ ...prev, [id]: e.target.value }))
+        }
+      >
+        <option value="">Select an option</option>
+        {options.map((opt) => (
+          <option key={opt} value={opt}>
+            {opt}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  if (type === "multi_choice" && options.length > 0) {
+    const selected = String(clarifyingAnswers[id] || "")
+      .split("||")
+      .filter(Boolean);
+    return (
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "4px" }}>
+        {options.map((opt) => (
+          <label key={opt} style={{ fontSize: "13px" }}>
+            <input
+              type="checkbox"
+              checked={selected.includes(opt)}
+              onChange={(e) => {
+                const next = e.target.checked
+                  ? [...selected, opt]
+                  : selected.filter((x) => x !== opt);
+                setClarifyingAnswers((prev) => ({
+                  ...prev,
+                  [id]: next.join("||"),
+                }));
+              }}
+            />{" "}
+            {opt}
+          </label>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <input
+      className="field"
+      style={{ marginTop: "4px", width: "100%", maxWidth: "480px" }}
+      value={clarifyingAnswers[id] || ""}
+      onChange={(e) =>
+        setClarifyingAnswers((prev) => ({ ...prev, [id]: e.target.value }))
+      }
+      placeholder="Your answer"
+    />
+  );
+}
+
 export default function App() {
   const { user, loading: authLoading, getToken, logout: firebaseLogout } = useAuth();
   const [token, setToken] = useState("");
@@ -98,12 +197,65 @@ export default function App() {
   const [isSavingReview, setIsSavingReview] = useState(false);
   const [expandedPapers, setExpandedPapers] = useState({});
 
+  const [searchMode, setSearchMode] = useState("simple_live");
+  const [paperContextId, setPaperContextId] = useState(null);
+  const [uploadedPaperName, setUploadedPaperName] = useState("");
+  const [relationTypes, setRelationTypes] = useState([
+    "same_problem",
+    "same_method",
+    "improve_limitation",
+  ]);
+  const [clarifyingAnswers, setClarifyingAnswers] = useState({});
+  const [lastSearchMeta, setLastSearchMeta] = useState(null);
+  const [queryPlanPreview, setQueryPlanPreview] = useState(null);
+  const [previewPlanLoading, setPreviewPlanLoading] = useState(false);
+  const [queryPlanStale, setQueryPlanStale] = useState(false);
+  const [queryPlanApproved, setQueryPlanApproved] = useState(false);
+  const [clarifyingSnapshotAtPlan, setClarifyingSnapshotAtPlan] = useState({});
+  const [enabledVariantIndices, setEnabledVariantIndices] = useState([]);
+
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
     [topics, selectedTopicId]
   );
 
+  const relationTypesSig = useMemo(
+    () => [...relationTypes].slice().sort().join("|"),
+    [relationTypes]
+  );
+
   const excludedKeywords = selectedTopicId ? excludedKeywordsByTopic[selectedTopicId] || [] : [];
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setQueryPlanPreview(null);
+      setClarifyingAnswers({});
+      setQueryPlanStale(false);
+      setQueryPlanApproved(false);
+      setClarifyingSnapshotAtPlan({});
+      setEnabledVariantIndices([]);
+    }, 700);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  useEffect(() => {
+    setQueryPlanPreview(null);
+    setClarifyingAnswers({});
+    setQueryPlanStale(false);
+    setQueryPlanApproved(false);
+    setClarifyingSnapshotAtPlan({});
+    setEnabledVariantIndices([]);
+  }, [searchMode, selectedTopicId, paperContextId, relationTypesSig]);
+
+  useEffect(() => {
+    if (!queryPlanPreview) return;
+    if (JSON.stringify(clarifyingAnswers) !== JSON.stringify(clarifyingSnapshotAtPlan)) {
+      setQueryPlanStale(true);
+      setQueryPlanApproved(false);
+    } else {
+      setQueryPlanStale(false);
+    }
+  }, [clarifyingAnswers, clarifyingSnapshotAtPlan, queryPlanPreview]);
 
   useEffect(() => {
     if (!user) {
@@ -367,37 +519,207 @@ export default function App() {
     setEditingTopicDescription("");
   }
 
+  async function handlePaperUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file || !token || !selectedTopicId) return;
+    setIsLoading(true);
+    setLoadingMessage("Uploading PDF...");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const resp = await fetch(`${API_BASE}/paper-context/upload?topic_id=${selectedTopicId}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+      const text = await resp.text();
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = null;
+        }
+      }
+      if (!resp.ok) throw new Error(data?.detail || text || `HTTP ${resp.status}`);
+      setPaperContextId(data.id);
+      setUploadedPaperName(data.filename || file.name);
+      setNotice("PDF uploaded. You can run paper-aware search.");
+    } catch (err) {
+      setError(err.message || "Upload failed");
+    } finally {
+      setIsLoading(false);
+      setLoadingMessage("");
+      e.target.value = "";
+    }
+  }
+
+  function buildQueryPlanRequestBody() {
+    const mode =
+      searchMode === "simple_live" ? "llm_text" : searchMode === "live" ? "simple_live" : searchMode;
+    return {
+      topic_id: selectedTopicId,
+      original_query: query,
+      search_mode: mode,
+      paper_context_id:
+        searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
+          ? paperContextId
+          : null,
+      relation_types:
+        searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
+          ? relationTypes
+          : [],
+      clarifying_answers: clarifyingAnswers,
+      max_query_variants: 8,
+    };
+  }
+
+  function buildQueryPlanOverrideForSearch() {
+    if (!queryPlanPreview) return null;
+    const variants = (queryPlanPreview.query_variants || []).filter((_, i) =>
+      enabledVariantIndices.includes(i)
+    );
+    return { ...queryPlanPreview, query_variants: variants };
+  }
+
+  function toggleVariantIndex(idx) {
+    setEnabledVariantIndices((prev) => {
+      const has = prev.includes(idx);
+      const next = has ? prev.filter((x) => x !== idx) : [...prev, idx].sort((a, b) => a - b);
+      return next;
+    });
+    setQueryPlanApproved(false);
+  }
+
   async function runSearch() {
     if (!query.trim() || !token) return;
-    
+    if (!selectedTopicId) {
+      setError("Select a topic first.");
+      return;
+    }
+    if (searchMode === "paper_aware" && !paperContextId) {
+      setError("Upload a PDF first for paper-aware search.");
+      return;
+    }
+
+    const planningMode = ["llm_text", "paper_aware", "hybrid"].includes(searchMode);
+
+    if (planningMode && !queryPlanPreview) {
+      setError("");
+      setIsLoading(true);
+      setLoadingMessage("Building query plan...");
+      try {
+        const data = await api("/query-plan", "POST", token, buildQueryPlanRequestBody());
+        const plan = data.plan || null;
+        setQueryPlanPreview(plan);
+        if (plan) {
+          setEnabledVariantIndices(initVariantIndicesFromPlan(plan));
+          setClarifyingSnapshotAtPlan({ ...clarifyingAnswers });
+          setQueryPlanStale(false);
+          setQueryPlanApproved(false);
+        }
+        setNotice(
+          "Query plan ready. Answer clarifying questions if any, use Refresh plan after edits, approve the plan, then search."
+        );
+      } catch (e) {
+        setError(e.message);
+        setQueryPlanPreview(null);
+        setEnabledVariantIndices([]);
+        setClarifyingSnapshotAtPlan({});
+        setQueryPlanStale(false);
+        setQueryPlanApproved(false);
+      } finally {
+        setIsLoading(false);
+        setLoadingMessage("");
+      }
+      return;
+    }
+
+    if (planningMode && queryPlanStale) {
+      setError("");
+      setIsLoading(true);
+      setLoadingMessage("Refreshing query plan...");
+      try {
+        const data = await api("/query-plan", "POST", token, buildQueryPlanRequestBody());
+        const plan = data.plan || null;
+        setQueryPlanPreview(plan);
+        if (plan) {
+          setEnabledVariantIndices(initVariantIndicesFromPlan(plan));
+          setClarifyingSnapshotAtPlan({ ...clarifyingAnswers });
+          setQueryPlanStale(false);
+          setQueryPlanApproved(false);
+        }
+        setNotice("Query plan refreshed. Review, approve, then search.");
+      } catch (e) {
+        setError(e.message);
+      } finally {
+        setIsLoading(false);
+        setLoadingMessage("");
+      }
+      return;
+    }
+
+    if (planningMode && hasUnansweredClarifyingQuestions(queryPlanPreview, clarifyingAnswers)) {
+      setError("Answer every clarifying question before searching.");
+      return;
+    }
+
+    if (planningMode && !queryPlanApproved) {
+      setError("Approve the query plan before searching.");
+      return;
+    }
+
+    if (planningMode && enabledVariantIndices.length === 0) {
+      setError("Enable at least one query variant.");
+      return;
+    }
+
     setIsSearching(true);
     setIsLoading(true);
-    setLoadingMessage("Extracting keywords with AI...");
-    
+    setError("");
+
     try {
-      // Auto-extract keywords from query using AI
-      const extractData = await api("/extract-keywords", "POST", token, { query });
-      const extractedKeywords = extractData.keywords || [];
-      
-      // Update UI with extracted keywords
-      setAiExtractedKeywords(extractedKeywords);
-      setSelectedKeywords(extractedKeywords);
-      
+      let keywordsForSearch = [...selectedKeywords];
+      if (keywordsForSearch.length === 0) {
+        setLoadingMessage("Extracting keywords with AI...");
+        const extractData = await api("/extract-keywords", "POST", token, { query });
+        keywordsForSearch = extractData.keywords || [];
+        setAiExtractedKeywords(keywordsForSearch);
+        setSelectedKeywords(keywordsForSearch);
+      }
       setLoadingMessage("Searching papers...");
-      
-      // Now perform search with extracted keywords
+
+      const usePlanning =
+        searchMode === "llm_text" ||
+        searchMode === "paper_aware" ||
+        searchMode === "hybrid";
+
       const data = await api("/search", "POST", token, {
         topic_id: selectedTopicId,
         query,
         top_k: Number(topK),
-        search_mode: "live",
+        search_mode: searchMode === "live" ? "simple_live" : searchMode,
+        use_query_planning: usePlanning,
         use_personalization: usePersonalization,
         excluded_keywords: excludedKeywords,
-        ai_extracted_keywords: extractedKeywords,
+        ai_extracted_keywords: keywordsForSearch,
+        paper_context_id:
+          searchMode === "paper_aware" || searchMode === "hybrid" ? paperContextId : null,
+        relation_types:
+          searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
+            ? relationTypes
+            : [],
+        clarifying_answers: clarifyingAnswers,
+        max_query_variants: 8,
+        max_candidates_per_query: 20,
+        query_plan_override: planningMode ? buildQueryPlanOverrideForSearch() : null,
       });
       setResults(data.results || []);
-      
-      // Clear AI keywords after search (they are only for this search, not persistent filters)
+      setLastSearchMeta({
+        search_mode: data.search_mode,
+        warnings: data.warnings || [],
+        query_plan: data.query_plan || null,
+      });
       setAiExtractedKeywords([]);
       setSelectedKeywords([]);
     } catch (e) {
@@ -409,15 +731,49 @@ export default function App() {
     }
   }
 
+  async function previewQueryPlan() {
+    if (!query.trim() || !token || !selectedTopicId) return;
+    if (searchMode === "paper_aware" && !paperContextId) {
+      setError("Upload a PDF first to preview a paper-aware query plan.");
+      return;
+    }
+    setPreviewPlanLoading(true);
+    setError("");
+    try {
+      const data = await api("/query-plan", "POST", token, buildQueryPlanRequestBody());
+      const plan = data.plan || null;
+      setQueryPlanPreview(plan);
+      if (plan) {
+        setEnabledVariantIndices(initVariantIndicesFromPlan(plan));
+        setClarifyingSnapshotAtPlan({ ...clarifyingAnswers });
+        setQueryPlanStale(false);
+        setQueryPlanApproved(false);
+      }
+      setNotice("Query plan preview updated.");
+    } catch (e) {
+      setError(e.message);
+      setQueryPlanPreview(null);
+      setEnabledVariantIndices([]);
+      setClarifyingSnapshotAtPlan({});
+      setQueryPlanStale(false);
+      setQueryPlanApproved(false);
+    } finally {
+      setPreviewPlanLoading(false);
+    }
+  }
+
   async function extractKeywordsFromQuery() {
     if (!query.trim() || !token) return;
     setIsExtractingKeywords(true);
     try {
       const data = await api("/extract-keywords", "POST", token, { query });
-      setAiExtractedKeywords(data.keywords || []);
-      setSelectedKeywords(data.keywords || []);
+      const kws = data.keywords || [];
+      setAiExtractedKeywords(kws);
+      setSelectedKeywords(kws);
+      setNotice(`Extracted ${kws.length} keyword(s). Adjust checkboxes before searching.`);
     } catch (e) {
       console.error("Failed to extract keywords:", e.message);
+      setError(e.message);
     } finally {
       setIsExtractingKeywords(false);
     }
@@ -777,19 +1133,209 @@ await refreshReadingList();
                     </label>
                   </div>
 
+                  <div style={{ marginBottom: "1rem", display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center" }}>
+                    <label style={{ color: "#607473", fontSize: "13px" }}>Search mode</label>
+                    <select
+                      className="field"
+                      style={{ maxWidth: "220px" }}
+                      value={searchMode}
+                      onChange={(e) => setSearchMode(e.target.value)}
+                    >
+                      <option value="simple_live">Simple live</option>
+                      <option value="llm_text">LLM text (multi-query)</option>
+                      <option value="paper_aware">Paper-aware (needs PDF)</option>
+                      <option value="hybrid">Hybrid (live + index, optional PDF)</option>
+                    </select>
+                    {(searchMode === "paper_aware" || searchMode === "hybrid") && (
+                      <label style={{ fontSize: "13px", color: "#607473" }}>
+                        {searchMode === "hybrid" ? "Optional PDF context" : "PDF"}{" "}
+                        <input type="file" accept=".pdf" onChange={handlePaperUpload} />
+                        {uploadedPaperName ? ` — ${uploadedPaperName} (#${paperContextId})` : ""}
+                      </label>
+                    )}
+                    {paperContextId ? (
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        style={{ fontSize: "12px", padding: "0.35rem 0.6rem" }}
+                        onClick={() => {
+                          setPaperContextId(null);
+                          setUploadedPaperName("");
+                        }}
+                      >
+                        Clear uploaded PDF
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {(searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)) && (
+                    <div style={{ marginBottom: "1rem", fontSize: "13px", color: "#607473" }}>
+                      <span style={{ display: "block", marginBottom: "6px" }}>Relation focus</span>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                        {[
+                          ["same_problem", "Same problem"],
+                          ["same_method", "Same method"],
+                          ["same_dataset", "Same dataset"],
+                          ["improve_limitation", "Limitations"],
+                          ["compare_baseline", "Baselines"],
+                          ["survey_background", "Survey"],
+                          ["recent_extensions", "Recent work"],
+                          ["opposite_or_contrastive", "Contrastive"],
+                        ].map(([id, label]) => (
+                          <label key={id} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                            <input
+                              type="checkbox"
+                              checked={relationTypes.includes(id)}
+                              onChange={() => {
+                                setRelationTypes((prev) =>
+                                  prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                                );
+                              }}
+                            />
+                            {label}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {lastSearchMeta?.warnings?.length > 0 && (
+                    <div className="alert alert-error" style={{ marginBottom: "1rem" }}>
+                      {lastSearchMeta.warnings.join(" ")}
+                    </div>
+                  )}
+
                   <div className="search-bar">
                     <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { runSearch(); } }} placeholder="Describe the research question (AI will extract keywords automatically)" />
                     <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
                     <div className="search-source-pill">Semantic Scholar + arXiv</div>
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={extractKeywordsFromQuery}
+                      disabled={isExtractingKeywords || !query.trim()}
+                    >
+                      {isExtractingKeywords ? "Extracting…" : "Extract keywords"}
+                    </button>
+                    {["llm_text", "paper_aware", "hybrid"].includes(searchMode) && (
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={previewQueryPlan}
+                        disabled={previewPlanLoading || (searchMode === "paper_aware" && !paperContextId)}
+                      >
+                        {previewPlanLoading ? "Planning…" : "Preview query plan"}
+                      </button>
+                    )}
                     <button className="button button-primary" onClick={runSearch} disabled={isSearching}>
                       {isSearching ? "Searching..." : "Search"}
                     </button>
                   </div>
+                  {queryPlanPreview && ["llm_text", "paper_aware", "hybrid"].includes(searchMode) && (
+                    <div
+                      style={{
+                        marginTop: "0.75rem",
+                        padding: "0.75rem",
+                        backgroundColor: "rgba(24, 63, 62, 0.06)",
+                        borderRadius: "6px",
+                        border: "1px solid rgba(24, 63, 62, 0.12)",
+                        fontSize: "13px",
+                        color: "#2d3a3a",
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, marginBottom: "6px" }}>Query plan</div>
+                      <div style={{ marginBottom: "6px" }}>
+                        <strong>Goal:</strong> {queryPlanPreview.research_intent?.primary_goal}
+                      </div>
+                      {(queryPlanPreview.clarifying_questions || []).length > 0 && (
+                        <div style={{ marginTop: "0.5rem" }}>
+                          <div style={{ fontWeight: 600, marginBottom: "6px" }}>Clarifying questions</div>
+                          {(queryPlanPreview.clarifying_questions || []).map((q) => (
+                            <div key={q.id} style={{ marginBottom: "0.5rem" }}>
+                              <div>{q.question}</div>
+                              {q.reason ? (
+                                <div style={{ fontSize: "12px", color: "#607473", marginTop: "2px" }}>
+                                  {q.reason}
+                                </div>
+                              ) : null}
+                              <ClarifyingAnswerField
+                                q={q}
+                                clarifyingAnswers={clarifyingAnswers}
+                                setClarifyingAnswers={setClarifyingAnswers}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {(queryPlanPreview.query_variants || []).length > 0 && (
+                        <div style={{ marginTop: "0.5rem" }}>
+                          <div style={{ fontWeight: 600, marginBottom: "6px" }}>Generated queries</div>
+                          <ul style={{ margin: 0, paddingLeft: "0", listStyle: "none" }}>
+                            {(queryPlanPreview.query_variants || []).map((v, i) => (
+                              <li
+                                key={i}
+                                style={{
+                                  marginBottom: "0.35rem",
+                                  display: "flex",
+                                  gap: "8px",
+                                  alignItems: "flex-start",
+                                }}
+                              >
+                                <label style={{ display: "flex", alignItems: "flex-start", gap: "6px", cursor: "pointer" }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={enabledVariantIndices.includes(i)}
+                                    onChange={() => toggleVariantIndex(i)}
+                                    style={{ marginTop: "3px" }}
+                                  />
+                                  <span>
+                                    <b>{v.type}</b> [{Number(v.priority).toFixed(2)}]: {v.query}
+                                    {v.rationale ? (
+                                      <div style={{ fontSize: "12px", color: "#607473" }}>{v.rationale}</div>
+                                    ) : null}
+                                  </span>
+                                </label>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      <div style={{ marginTop: "0.5rem", display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                        {queryPlanStale ? (
+                          <span style={{ color: "#b45309", fontWeight: 600 }}>Plan out of date — press Search to refresh</span>
+                        ) : queryPlanApproved ? (
+                          <span style={{ color: "#166534", fontWeight: 600 }}>Plan approved</span>
+                        ) : (
+                          <span style={{ color: "#607473" }}>Not approved</span>
+                        )}
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => setQueryPlanApproved(true)}
+                          disabled={
+                            queryPlanStale ||
+                            hasUnansweredClarifyingQuestions(queryPlanPreview, clarifyingAnswers) ||
+                            enabledVariantIndices.length === 0
+                          }
+                        >
+                          Approve query plan
+                        </button>
+                      </div>
+                      <div style={{ marginTop: "0.5rem", color: "#607473" }}>
+                        {(queryPlanPreview.query_variants || []).length} query variants · confidence{" "}
+                        {typeof queryPlanPreview.confidence === "number"
+                          ? queryPlanPreview.confidence.toFixed(2)
+                          : "—"}
+                      </div>
+                    </div>
+                  )}
                   {aiExtractedKeywords.length > 0 && (
                     <div style={{ marginTop: "0.75rem", padding: "0.75rem", backgroundColor: "rgba(24, 63, 62, 0.08)", borderRadius: "6px", border: "1px solid rgba(24, 63, 62, 0.12)" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem" }}>
-                        <strong style={{ fontSize: "14px", color: "#183f3e" }}>AI Extracted Keywords:</strong>
-                        <span style={{ color: "#607473", fontSize: "0.8rem" }}>(check/uncheck to include in search)</span>
+                        <strong style={{ fontSize: "14px", color: "#183f3e" }}>AI keywords for ranking</strong>
+                        <span style={{ color: "#607473", fontSize: "0.8rem" }}>
+                          (checked terms are sent with the next search; extract again to refresh)
+                        </span>
                       </div>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
                         {aiExtractedKeywords.map((keyword) => (
@@ -830,6 +1376,34 @@ await refreshReadingList();
                   <h2>Relevant papers</h2>
                 </div>
               </div>
+              {lastSearchMeta?.query_plan && (
+                <div
+                  className="card"
+                  style={{
+                    marginBottom: "1rem",
+                    padding: "1rem",
+                    backgroundColor: "rgba(24, 63, 62, 0.06)",
+                    borderRadius: "8px",
+                    border: "1px solid rgba(24, 63, 62, 0.12)",
+                  }}
+                >
+                  <h3 style={{ marginTop: 0, fontSize: "1rem" }}>Search query plan used</h3>
+                  <p style={{ margin: "0.35rem 0", fontSize: "13px" }}>
+                    <b>Mode:</b> {lastSearchMeta.search_mode}
+                  </p>
+                  <p style={{ margin: "0.35rem 0", fontSize: "13px" }}>
+                    <b>Goal:</b> {lastSearchMeta.query_plan.research_intent?.primary_goal}
+                  </p>
+                  <h4 style={{ fontSize: "0.9rem", marginBottom: "0.35rem" }}>Query variants</h4>
+                  <ul style={{ margin: 0, paddingLeft: "1.2rem", fontSize: "13px" }}>
+                    {(lastSearchMeta.query_plan.query_variants || []).map((v, i) => (
+                      <li key={i} style={{ marginBottom: "0.25rem" }}>
+                        <b>{v.type}</b>: {v.query}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div className="results-grid">
                 {results.length === 0 ? (
                   <div className="empty-state">No results yet.</div>
@@ -1106,72 +1680,110 @@ onClick={() => setSelectedTopicId(topic.id)}
               <h2 style={{ marginTop: 0 }}>Score Breakdown</h2>
               <p><strong>Paper:</strong> {selectedScoreItem.title}</p>
               <p><strong>Final Score:</strong> {selectedScoreItem.relevance_score}/100</p>
-              
-              <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
-                <h4 style={{ marginTop: 0 }}>Calculation Formula:</h4>
-                <code style={{ display: "block", marginTop: "0.5rem", fontSize: "0.9rem" }}>
-                  final_score = 0.65 × base_score + 0.20 × embedding_score + 0.15 × keyword_score
-                </code>
-              </div>
-              
-              <div style={{ marginTop: "1rem" }}>
-                <h4>Score Components:</h4>
-                <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
-                  <thead>
-                    <tr style={{ borderBottom: "2px solid #ddd" }}>
-                      <th style={{ textAlign: "left", padding: "0.5rem" }}>Component</th>
-                      <th style={{ textAlign: "right", padding: "0.5rem" }}>Score</th>
-                      <th style={{ textAlign: "right", padding: "0.5rem" }}>Weight</th>
-                      <th style={{ textAlign: "right", padding: "0.5rem" }}>Contribution</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr style={{ borderBottom: "1px solid #eee" }}>
-                      <td style={{ padding: "0.5rem" }}>Base Score</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.base_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>40%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.base_score || 0) * 0.4).toFixed(2)}</td>
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #eee" }}>
-                      <td style={{ padding: "0.5rem" }}>Embedding Score</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.embedding_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>15%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.embedding_score || 0) * 0.15).toFixed(2)}</td>
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #eee" }}>
-                      <td style={{ padding: "0.5rem" }}>Keyword Score</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.keyword_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>10%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.keyword_score || 0) * 0.1).toFixed(2)}</td>
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #eee" }}>
-                      <td style={{ padding: "0.5rem" }}>AI Keyword Score</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.ai_keyword_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>35%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.ai_keyword_score || 0) * 0.35).toFixed(2)}</td>
-                    </tr>
-                    <tr style={{ fontWeight: "bold", borderTop: "2px solid #ddd" }}>
-                      <td style={{ padding: "0.5rem" }}>Total</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>-</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>100%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.relevance_score}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              
-              <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#e8f5e9", borderRadius: "4px", fontSize: "0.85rem" }}>
-                <strong>Calculation Formula:</strong>
-                <div style={{ marginTop: "0.5rem", fontFamily: "monospace", fontSize: "0.9rem" }}>
-                  final_score = 0.40 × base_score + 0.15 × embedding_score + 0.10 × keyword_score + 0.35 × ai_keyword_score
+              <p style={{ fontSize: "0.85rem", color: "#666" }}>
+                Mode: <strong>{selectedScoreItem.score_breakdown?.mode || "simple_live"}</strong>
+              </p>
+
+              {["llm_text", "paper_aware", "hybrid"].includes(selectedScoreItem.score_breakdown?.mode) ? (
+                <div style={{ marginTop: "1rem" }}>
+                  {formatScoreFormula(selectedScoreItem.score_breakdown?.weights) && (
+                    <div style={{ marginBottom: "1rem", padding: "0.75rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
+                      <h4 style={{ marginTop: 0, marginBottom: "0.35rem" }}>Formula</h4>
+                      <code style={{ fontSize: "0.85rem", wordBreak: "break-word" }}>
+                        {formatScoreFormula(selectedScoreItem.score_breakdown?.weights)}
+                      </code>
+                    </div>
+                  )}
+                  <h4>Components (0–100 scale)</h4>
+                  <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "2px solid #ddd" }}>
+                        <th style={{ textAlign: "left", padding: "0.5rem" }}>Field</th>
+                        <th style={{ textAlign: "right", padding: "0.5rem" }}>Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(selectedScoreItem.score_breakdown || {})
+                        .filter(
+                          ([k, v]) =>
+                            k !== "weights" &&
+                            k !== "mode" &&
+                            typeof v === "number"
+                        )
+                        .map(([k, v]) => (
+                          <tr key={k} style={{ borderBottom: "1px solid #eee" }}>
+                            <td style={{ padding: "0.5rem" }}>{k}</td>
+                            <td style={{ textAlign: "right", padding: "0.5rem" }}>{Number(v).toFixed(2)}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                  {selectedScoreItem.matched_query_variants?.length > 0 && (
+                    <div style={{ marginTop: "1rem" }}>
+                      <h4>Matched query variants</h4>
+                      <ul style={{ fontSize: "0.8rem", paddingLeft: "1.2rem" }}>
+                        {selectedScoreItem.matched_query_variants.slice(0, 8).map((m, i) => (
+                          <li key={i}>
+                            {(m.query || "").slice(0, 80)}… ({m.type}) score {Number(m.score || 0).toFixed(2)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
-                <ul style={{ marginTop: "0.75rem", paddingLeft: "1.2rem" }}>
-                  <li><strong>Base Score (40%):</strong> Điểm từ semantic search (vector similarity với query)</li>
-                  <li><strong>Embedding Score (15%):</strong> Cosine similarity giữa topic embedding và paper embedding</li>
-                  <li><strong>Keyword Score (10%):</strong> Độ khớp keywords từ topic description + annotation keywords</li>
-                  <li><strong>AI Keyword Score (35%):</strong> Độ khớp với AI extracted keywords từ search query</li>
-                </ul>
-              </div>
+              ) : (
+                <>
+                  <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
+                    <h4 style={{ marginTop: 0 }}>Calculation formula</h4>
+                    <code style={{ display: "block", marginTop: "0.5rem", fontSize: "0.9rem", wordBreak: "break-word" }}>
+                      {formatScoreFormula(selectedScoreItem.score_breakdown?.weights) ||
+                        "40% × base + 15% × embedding + 10% × keyword + 35% × ai_keyword"}
+                    </code>
+                  </div>
+                  <div style={{ marginTop: "1rem" }}>
+                    <h4>Score components</h4>
+                    <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
+                      <thead>
+                        <tr style={{ borderBottom: "2px solid #ddd" }}>
+                          <th style={{ textAlign: "left", padding: "0.5rem" }}>Component</th>
+                          <th style={{ textAlign: "right", padding: "0.5rem" }}>Score</th>
+                          <th style={{ textAlign: "right", padding: "0.5rem" }}>Weight</th>
+                          <th style={{ textAlign: "right", padding: "0.5rem" }}>Contribution</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(() => {
+                          const bd = selectedScoreItem.score_breakdown || {};
+                          const w =
+                            bd.weights && Object.keys(bd.weights).length > 0
+                              ? bd.weights
+                              : { base: 0.4, embedding: 0.15, keyword: 0.1, ai_keyword: 0.35 };
+                          return Object.entries(w).map(([key, weight]) => {
+                            const field = WEIGHT_TO_SCORE_FIELD[key];
+                            const val = field ? Number(bd[field] ?? 0) : 0;
+                            const pct = Number(weight) * 100;
+                            const contrib = val * Number(weight);
+                            return (
+                              <tr key={key} style={{ borderBottom: "1px solid #eee" }}>
+                                <td style={{ padding: "0.5rem" }}>{key}</td>
+                                <td style={{ textAlign: "right", padding: "0.5rem" }}>{val.toFixed(2)}</td>
+                                <td style={{ textAlign: "right", padding: "0.5rem" }}>{pct.toFixed(0)}%</td>
+                                <td style={{ textAlign: "right", padding: "0.5rem" }}>{contrib.toFixed(2)}</td>
+                              </tr>
+                            );
+                          });
+                        })()}
+                        <tr style={{ fontWeight: "bold", borderTop: "2px solid #ddd" }}>
+                          <td style={{ padding: "0.5rem" }}>Total</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>-</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>100%</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.relevance_score}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
               
               <button 
                 className="button button-primary" 

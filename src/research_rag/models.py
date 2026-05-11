@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, Float, ForeignKey, String, Text, UniqueConstraint, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -20,6 +20,8 @@ class User(Base):
     topics: Mapped[list["ResearchTopic"]] = relationship(back_populates="user")
     events: Mapped[list["UserEvent"]] = relationship(back_populates="user")
     profile: Mapped["UserProfile | None"] = relationship(back_populates="user")
+    paper_contexts: Mapped[list["PaperContext"]] = relationship(back_populates="user")
+    query_plan_logs: Mapped[list["QueryPlanLog"]] = relationship(back_populates="user")
 
 
 class ResearchTopic(Base):
@@ -127,3 +129,33 @@ class Annotation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     item: Mapped[ReadingListItem] = relationship(back_populates="annotations")
+
+
+class PaperContext(Base):
+    __tablename__ = "paper_contexts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    extracted_text: Mapped[str] = mapped_column(Text)
+    paper_profile_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    user: Mapped[User] = relationship(back_populates="paper_contexts")
+    topic: Mapped[ResearchTopic] = relationship()
+
+
+class QueryPlanLog(Base):
+    __tablename__ = "query_plan_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+    plan_json: Mapped[str] = mapped_column(Text)
+    original_query: Mapped[str] = mapped_column(Text)
+    search_mode: Mapped[str] = mapped_column(String(64), default="llm_text")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    user: Mapped[User] = relationship(back_populates="query_plan_logs")
+    topic: Mapped[ResearchTopic] = relationship()
