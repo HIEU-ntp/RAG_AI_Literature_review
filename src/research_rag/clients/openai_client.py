@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from typing import Any
+
 from openai import OpenAI
 
 from ..services.paper_context import build_llm_paper_context
@@ -203,7 +205,7 @@ def build_query_plan(
     topic_title: str,
     topic_description: str,
     original_query: str,
-    clarifying_answers: dict[str, str] | None = None,
+    clarifying_answers: dict[str, Any] | None = None,
     relation_types: list[str] | None = None,
     max_query_variants: int = 8,
     search_mode: str = "llm_text",
@@ -243,7 +245,27 @@ def build_query_plan(
         "Always preserve the original user query as the first query variant in query_variants.\n"
         "Generate multiple focused query variants; avoid vague queries like 'AI research'.\n"
         "If uncertain, add clarifying_questions instead of inventing specificity.\n"
-        "Return exactly one valid JSON object. No markdown fences. No text outside JSON."
+        "Return exactly one valid JSON object. No markdown fences. No text outside JSON.\n"
+        "Give every clarifying_questions entry a stable unique id string; never reuse ids.\n"
+        "Treat user clarifying answers as authoritative; do not contradict them when generating variants.\n"
+        "Keep query_variants short and distinct: one variant close to the original query, others complementary "
+        "angles (method, dataset, evaluation, limitation) rather than near-duplicates.\n"
+        "Never compress all clarifying answers into a single long run-on query; spread intent across variants.\n"
+        "When a paper profile is present, align variants with requested relation types without inventing paper-specific facts.\n\n"
+        "Clarifying question rules:\n"
+        "- If the search direction cannot be selected confidently, create a clarifying question and set required=true.\n"
+        "- If a question is only helpful but not necessary, set required=false.\n"
+        "- Do not ask more than 3 clarifying questions.\n"
+        "- Prefer multiple-choice questions when possible.\n"
+        "- Each question must include a short reason explaining why the answer changes the search strategy.\n\n"
+        "Query variant rules:\n"
+        "- Always keep the original user query as the first query variant with type=\"original\".\n"
+        "- Generate short academic search queries, preferably 5–14 words.\n"
+        "- Do not create very long queries by concatenating all keywords.\n"
+        "- Avoid hallucinated datasets, methods, metrics, author names, or benchmark names.\n"
+        "- If using a paper profile, generate variants for relation types such as same_problem, same_method, "
+        "same_dataset, limitation_driven, and survey/background when relevant.\n"
+        "- If uncertain, ask a clarifying question instead of inventing specificity."
     )
     
     clarifying_answers_json = json.dumps(clarifying_answers or {}, ensure_ascii=False)
