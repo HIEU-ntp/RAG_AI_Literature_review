@@ -8,6 +8,7 @@ from ..services.live_retrieval import live_candidate_search
 from ..services.search_scoring import (
     contains_excluded_terms,
     paper_dedupe_key,
+    paper_profile_compressed_query,
     score_variant_components,
 )
 
@@ -93,18 +94,92 @@ def planned_multi_query_search(
                     entry["abstract"] = nab
                 entry.setdefault("matched_query_variants", []).append(match_entry)
 
+    cq = (
+        paper_profile_compressed_query(paper_profile)
+        if paper_profile is not None and search_mode in ("paper_aware", "hybrid")
+        else ""
+    )
+    if cq:
+        try:
+            pc_candidates = live_candidate_search(
+                query=cq,
+                topic_description=topic_description,
+                source_limit=max_candidates_per_query,
+            )
+        except Exception as e:
+            print(f"Warning: Paper profile compressed query failed: {e}")
+            pc_candidates = []
+        for candidate in pc_candidates or []:
+            if contains_excluded_terms(candidate, excluded_keywords):
+                continue
+            key = paper_dedupe_key(candidate)
+            match_entry = {
+                "query": cq,
+                "type": "paper_profile",
+                "facet": "paper_profile",
+                "priority": 0.85,
+                "score": float(candidate.get("relevance_score", 0.0)),
+            }
+            if key not in pool:
+                c = dict(candidate)
+                c["matched_query_variants"] = [match_entry]
+                pool[key] = c
+            else:
+                entry = pool[key]
+                if float(candidate.get("relevance_score", 0) or 0) > float(entry.get("relevance_score", 0) or 0):
+                    entry["relevance_score"] = candidate.get("relevance_score", 0)
+                nab = (candidate.get("abstract") or "") or ""
+                eab = (entry.get("abstract") or "") or ""
+                if len(nab) > len(eab):
+                    entry["abstract"] = nab
+                entry.setdefault("matched_query_variants", []).append(match_entry)
+
     if not pool:
-        candidates = live_candidate_search(
-            query=query_plan.query_variants[0].query,
-            topic_description=topic_description,
-            source_limit=max_candidates_per_query,
-        )
-        return (candidates or [])[:top_k]
+        first_variant = query_plan.query_variants[0] if query_plan.query_variants else None
+        fallback_q = first_variant.query if first_variant else original_query
+        try:
+            fb_candidates = live_candidate_search(
+                query=fallback_q,
+                topic_description=topic_description,
+                source_limit=max_candidates_per_query,
+            )
+        except Exception as e:
+            print(f"Warning: Fallback query failed: {e}")
+            fb_candidates = []
+        for candidate in fb_candidates or []:
+            if contains_excluded_terms(candidate, excluded_keywords):
+                continue
+            key = paper_dedupe_key(candidate)
+            match_entry = {
+                "query": fallback_q,
+                "type": first_variant.type if first_variant else "original",
+                "facet": first_variant.type if first_variant else "original",
+                "priority": float(first_variant.priority if first_variant else 1.0),
+                "score": float(candidate.get("relevance_score", 0.0)),
+            }
+            if key not in pool:
+                c = dict(candidate)
+                c["matched_query_variants"] = [match_entry]
+                pool[key] = c
+            else:
+                entry = pool[key]
+                if float(candidate.get("relevance_score", 0) or 0) > float(entry.get("relevance_score", 0) or 0):
+                    entry["relevance_score"] = candidate.get("relevance_score", 0)
+                nab = (candidate.get("abstract") or "") or ""
+                eab = (entry.get("abstract") or "") or ""
+                if len(nab) > len(eab):
+                    entry["abstract"] = nab
+                entry.setdefault("matched_query_variants", []).append(match_entry)
 
     tp = topic_profile if use_personalization else {}
     candidates_list = list(pool.values())
     for c in candidates_list:
         mv = c.get("matched_query_variants") or []
+        eff_profile = (
+            paper_profile
+            if search_mode in ("paper_aware", "hybrid") and paper_profile is not None
+            else None
+        )
         final, breakdown = score_variant_components(
             paper=c,
             original_query=original_query,
@@ -113,8 +188,8 @@ def planned_multi_query_search(
             topic_profile=tp,
             ai_extracted_keywords=ai_extracted_keywords or [],
             use_personalization=use_personalization,
-            search_mode="paper_aware" if search_mode == "paper_aware" else "llm_text",
-            paper_profile=paper_profile if search_mode == "paper_aware" else None,
+            search_mode=search_mode,
+            paper_profile=eff_profile,
             relation_types=relation_types,
         )
         c["relevance_score"] = round(float(final) * 100, 2)
@@ -149,7 +224,7 @@ def hybrid_planned_search(
         user_id=user_id,
         use_personalization=use_personalization,
         paper_profile=paper_profile,
-        search_mode="paper_aware" if paper_profile is not None else "llm_text",
+        search_mode="hybrid",
         max_candidates_per_query=max_candidates_per_query,
         excluded_keywords=excluded_keywords,
         ai_extracted_keywords=ai_extracted_keywords,
@@ -215,7 +290,7 @@ def hybrid_planned_search(
             ai_extracted_keywords=ai_extracted_keywords or [],
             use_personalization=use_personalization,
             search_mode="hybrid",
-            paper_profile=None,
+            paper_profile=paper_profile,
             relation_types=relation_types,
         )
         c["relevance_score"] = round(float(final) * 100, 2)
