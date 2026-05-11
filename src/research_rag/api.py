@@ -38,6 +38,7 @@ from .schemas import (
     PaperContextResponse,
     PaperProfile,
     PaperResult,
+    QueryPlan,
     QueryPlanRequest,
     QueryPlanResponse,
     ReadingItemResponse,
@@ -424,25 +425,76 @@ def extract_keywords_endpoint(
     return KeywordExtractResponse(keywords=keywords)
 
 
-def _query_plan_log_payload(query_plan, search_mode: str, paper_context_id: int | None) -> str:
-    return json.dumps(
-        {
-            "plan_id": query_plan.plan_id,
-            "search_mode": search_mode,
-            "paper_context_id": paper_context_id,
-            "research_intent": {
-                "primary_goal": query_plan.research_intent.primary_goal,
-                "problem_scope": query_plan.research_intent.problem_scope,
-                "key_terms": query_plan.research_intent.key_terms,
-                "facets": [f.model_dump() for f in query_plan.research_intent.facets],
-            },
-            "query_variants": [v.model_dump() for v in query_plan.query_variants],
-            "clarifying_questions": [q.model_dump() for q in query_plan.clarifying_questions],
-            "warnings": query_plan.warnings,
-            "confidence": query_plan.confidence,
-        },
-        ensure_ascii=False,
+def _get_paper_context_for_user(
+    *,
+    db: Session,
+    current_user: User,
+    topic: ResearchTopic,
+    paper_context_id: int,
+) -> PaperContext:
+    row = (
+        db.query(PaperContext)
+        .filter(
+            PaperContext.id == paper_context_id,
+            PaperContext.user_id == current_user.id,
+            PaperContext.topic_id == topic.id,
+        )
+        .first()
     )
+    if not row:
+        raise HTTPException(status_code=404, detail="Paper context not found for this user and topic.")
+    return row
+
+
+def _load_or_extract_paper_profile(
+    *,
+    db: Session,
+    current_user: User,
+    topic: ResearchTopic,
+    paper_context_id: int,
+) -> PaperProfile:
+    paper_context_row = _get_paper_context_for_user(
+        db=db,
+        current_user=current_user,
+        topic=topic,
+        paper_context_id=paper_context_id,
+    )
+    paper_profile: PaperProfile | None = None
+    raw_prof = (paper_context_row.paper_profile_json or "").strip()
+    if raw_prof and raw_prof != "{}":
+        try:
+            paper_profile = PaperProfile.model_validate(json.loads(raw_prof))
+        except Exception:
+            paper_profile = None
+    if paper_profile is None:
+        try:
+            paper_profile = extract_paper_profile(
+                topic_title=topic.title,
+                topic_description=topic.description,
+                filename=paper_context_row.filename,
+                pdf_text=paper_context_row.extracted_text,
+            )
+            paper_context_row.paper_profile_json = paper_profile.model_dump_json()
+            db.commit()
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to extract paper profile: {e}") from e
+    return paper_profile
+
+
+def _query_plan_log_payload(
+    plan: QueryPlan,
+    mode: str,
+    paper_context_id: int | None,
+    *,
+    clarifying_answers: dict | None = None,
+    relation_types: list[str] | None = None,
+) -> str:
+    data = plan.model_dump(mode="json")
+    data["mode"] = mode
+    data["paper_context_id"] = paper_context_id
+    data["clarifying_answers"] = clarifying_answers or {}
+    data["relation_types"] = list(relation_types or [])
+    return json.dumps(data, ensure_ascii=False)
 
 
 @app.post("/search", response_model=SearchResponse)
@@ -530,7 +582,13 @@ def search_topic(
             QueryPlanLog(
                 user_id=current_user.id,
                 topic_id=topic.id,
-                plan_json=_query_plan_log_payload(query_plan_out, "llm_text", None),
+                plan_json=_query_plan_log_payload(
+                    query_plan_out,
+                    "llm_text",
+                    None,
+                    clarifying_answers=payload.clarifying_answers,
+                    relation_types=[],
+                ),
                 original_query=payload.query,
                 search_mode="llm_text",
             )
@@ -559,37 +617,12 @@ def search_topic(
         if not payload.paper_context_id:
             raise HTTPException(status_code=400, detail="paper_context_id is required for paper_aware mode.")
 
-        paper_context_row = (
-            db.query(PaperContext)
-            .filter(
-                PaperContext.id == payload.paper_context_id,
-                PaperContext.user_id == current_user.id,
-                PaperContext.topic_id == topic.id,
-            )
-            .first()
+        paper_profile = _load_or_extract_paper_profile(
+            db=db,
+            current_user=current_user,
+            topic=topic,
+            paper_context_id=payload.paper_context_id,
         )
-        if not paper_context_row:
-            raise HTTPException(status_code=404, detail="Paper context not found for this user and topic.")
-
-        paper_profile: PaperProfile | None = None
-        raw_prof = (paper_context_row.paper_profile_json or "").strip()
-        if raw_prof and raw_prof != "{}":
-            try:
-                paper_profile = PaperProfile.model_validate(json.loads(raw_prof))
-            except Exception:
-                paper_profile = None
-        if paper_profile is None:
-            try:
-                paper_profile = extract_paper_profile(
-                    topic_title=topic.title,
-                    topic_description=topic.description,
-                    filename=paper_context_row.filename,
-                    pdf_text=paper_context_row.extracted_text,
-                )
-                paper_context_row.paper_profile_json = paper_profile.model_dump_json()
-                db.commit()
-            except Exception as e:
-                raise HTTPException(status_code=500, detail=f"Failed to extract paper profile: {e}") from e
 
         try:
             query_plan_out = build_query_plan(
@@ -611,7 +644,13 @@ def search_topic(
             QueryPlanLog(
                 user_id=current_user.id,
                 topic_id=topic.id,
-                plan_json=_query_plan_log_payload(query_plan_out, "paper_aware", paper_context_row.id),
+                plan_json=_query_plan_log_payload(
+                    query_plan_out,
+                    "paper_aware",
+                    payload.paper_context_id,
+                    clarifying_answers=payload.clarifying_answers,
+                    relation_types=[str(x) for x in (payload.relation_types or [])],
+                ),
                 original_query=payload.query,
                 search_mode="paper_aware",
             )
@@ -638,15 +677,27 @@ def search_topic(
 
     elif payload.search_mode == "hybrid":
         effective_mode = "hybrid"
+        hybrid_paper: PaperProfile | None = None
+        hybrid_ctx_id: int | None = None
+        hybrid_relations: list[str] = []
+        if payload.paper_context_id:
+            hybrid_paper = _load_or_extract_paper_profile(
+                db=db,
+                current_user=current_user,
+                topic=topic,
+                paper_context_id=payload.paper_context_id,
+            )
+            hybrid_ctx_id = payload.paper_context_id
+            hybrid_relations = [str(x) for x in (payload.relation_types or [])]
         try:
             query_plan_out = build_query_plan(
                 topic_title=topic.title,
                 topic_description=topic.description,
                 original_query=payload.query,
                 search_mode="hybrid",
-                paper_profile=None,
+                paper_profile=hybrid_paper,
                 clarifying_answers=payload.clarifying_answers or {},
-                relation_types=[],
+                relation_types=hybrid_relations,
                 max_query_variants=payload.max_query_variants,
             )
         except Exception as e:
@@ -658,7 +709,13 @@ def search_topic(
             QueryPlanLog(
                 user_id=current_user.id,
                 topic_id=topic.id,
-                plan_json=_query_plan_log_payload(query_plan_out, "hybrid", None),
+                plan_json=_query_plan_log_payload(
+                    query_plan_out,
+                    "hybrid",
+                    hybrid_ctx_id,
+                    clarifying_answers=payload.clarifying_answers,
+                    relation_types=hybrid_relations,
+                ),
                 original_query=payload.query,
                 search_mode="hybrid",
             )
@@ -673,12 +730,12 @@ def search_topic(
             topic_id=topic.id,
             user_id=current_user.id,
             use_personalization=payload.use_personalization,
-            paper_profile=None,
+            paper_profile=hybrid_paper,
             max_candidates_per_query=payload.max_candidates_per_query,
             excluded_keywords=payload.excluded_keywords,
             ai_extracted_keywords=payload.ai_extracted_keywords,
             topic_profile=topic_profile,
-            relation_types=[],
+            relation_types=hybrid_relations,
         )
         response_warnings.extend(query_plan_out.warnings or [])
 
@@ -1058,16 +1115,40 @@ def create_query_plan(
     ).first()
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found")
-    
+
+    if payload.search_mode == "paper_aware" and not payload.paper_context_id:
+        raise HTTPException(status_code=400, detail="paper_context_id is required for paper_aware mode.")
+
+    preview_paper: PaperProfile | None = None
+    preview_ctx: int | None = None
+    if payload.search_mode == "paper_aware" and payload.paper_context_id:
+        preview_paper = _load_or_extract_paper_profile(
+            db=db,
+            current_user=current_user,
+            topic=topic,
+            paper_context_id=payload.paper_context_id,
+        )
+        preview_ctx = payload.paper_context_id
+    elif payload.search_mode == "hybrid" and payload.paper_context_id:
+        preview_paper = _load_or_extract_paper_profile(
+            db=db,
+            current_user=current_user,
+            topic=topic,
+            paper_context_id=payload.paper_context_id,
+        )
+        preview_ctx = payload.paper_context_id
+
+    relation_types = [str(x) for x in (payload.relation_types or [])]
+
     try:
         plan = build_query_plan(
             topic_title=topic.title,
             topic_description=topic.description,
             original_query=payload.original_query,
-            search_mode="llm_text",
-            paper_profile=None,
+            search_mode=payload.search_mode,
+            paper_profile=preview_paper,
             clarifying_answers=payload.clarifying_answers or {},
-            relation_types=[str(x) for x in (payload.relation_types or [])],
+            relation_types=relation_types,
             max_query_variants=payload.max_query_variants,
         )
     except Exception as e:
@@ -1081,9 +1162,15 @@ def create_query_plan(
         QueryPlanLog(
             user_id=current_user.id,
             topic_id=topic.id,
-            plan_json=_query_plan_log_payload(plan, "llm_text", None),
+            plan_json=_query_plan_log_payload(
+                plan,
+                payload.search_mode,
+                preview_ctx,
+                clarifying_answers=payload.clarifying_answers,
+                relation_types=relation_types,
+            ),
             original_query=payload.original_query,
-            search_mode="llm_text",
+            search_mode=payload.search_mode,
         )
     )
     db.commit()
