@@ -56,6 +56,77 @@ function formatScoreFormula(weights) {
     .join(" + ");
 }
 
+function hasUnansweredRequiredQuestions(plan, answers) {
+  return (plan?.clarifying_questions || []).some((q) => {
+    if (!q.required) return false;
+    const value = answers[q.id];
+    return !value || String(value).trim().length === 0;
+  });
+}
+
+function ClarifyingAnswerField({ q, clarifyingAnswers, setClarifyingAnswers }) {
+  const type = q.expected_answer_type || "free_text";
+  const options = q.options || [];
+  const id = q.id;
+  if (type === "single_choice" && options.length > 0) {
+    return (
+      <select
+        className="field"
+        style={{ marginTop: "4px", width: "100%", maxWidth: "480px" }}
+        value={clarifyingAnswers[id] || ""}
+        onChange={(e) =>
+          setClarifyingAnswers((prev) => ({ ...prev, [id]: e.target.value }))
+        }
+      >
+        <option value="">Select an option</option>
+        {options.map((opt) => (
+          <option key={opt} value={opt}>
+            {opt}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  if (type === "multi_choice" && options.length > 0) {
+    const selected = String(clarifyingAnswers[id] || "")
+      .split("||")
+      .filter(Boolean);
+    return (
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "4px" }}>
+        {options.map((opt) => (
+          <label key={opt} style={{ fontSize: "13px" }}>
+            <input
+              type="checkbox"
+              checked={selected.includes(opt)}
+              onChange={(e) => {
+                const next = e.target.checked
+                  ? [...selected, opt]
+                  : selected.filter((x) => x !== opt);
+                setClarifyingAnswers((prev) => ({
+                  ...prev,
+                  [id]: next.join("||"),
+                }));
+              }}
+            />{" "}
+            {opt}
+          </label>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <input
+      className="field"
+      style={{ marginTop: "4px", width: "100%", maxWidth: "480px" }}
+      value={clarifyingAnswers[id] || ""}
+      onChange={(e) =>
+        setClarifyingAnswers((prev) => ({ ...prev, [id]: e.target.value }))
+      }
+      placeholder="Your answer"
+    />
+  );
+}
+
 export default function App() {
   const { user, loading: authLoading, getToken, logout: firebaseLogout } = useAuth();
   const [token, setToken] = useState("");
@@ -120,7 +191,25 @@ export default function App() {
     [topics, selectedTopicId]
   );
 
+  const relationTypesSig = useMemo(
+    () => [...relationTypes].slice().sort().join("|"),
+    [relationTypes]
+  );
+
   const excludedKeywords = selectedTopicId ? excludedKeywordsByTopic[selectedTopicId] || [] : [];
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setQueryPlanPreview(null);
+      setClarifyingAnswers({});
+    }, 700);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  useEffect(() => {
+    setQueryPlanPreview(null);
+    setClarifyingAnswers({});
+  }, [searchMode, selectedTopicId, paperContextId, relationTypesSig]);
 
   useEffect(() => {
     if (!user) {
@@ -414,29 +503,77 @@ export default function App() {
     }
   }
 
+  function buildQueryPlanRequestBody() {
+    const mode =
+      searchMode === "simple_live" ? "llm_text" : searchMode === "live" ? "simple_live" : searchMode;
+    return {
+      topic_id: selectedTopicId,
+      original_query: query,
+      search_mode: mode,
+      paper_context_id:
+        searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
+          ? paperContextId
+          : null,
+      relation_types:
+        searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
+          ? relationTypes
+          : [],
+      clarifying_answers: clarifyingAnswers,
+      max_query_variants: 8,
+    };
+  }
+
   async function runSearch() {
     if (!query.trim() || !token) return;
+    if (!selectedTopicId) {
+      setError("Select a topic first.");
+      return;
+    }
     if (searchMode === "paper_aware" && !paperContextId) {
       setError("Upload a PDF first for paper-aware search.");
       return;
     }
-    
+
+    const planningMode = ["llm_text", "paper_aware", "hybrid"].includes(searchMode);
+
+    if (planningMode && !queryPlanPreview) {
+      setError("");
+      setIsLoading(true);
+      setLoadingMessage("Building query plan...");
+      try {
+        const data = await api("/query-plan", "POST", token, buildQueryPlanRequestBody());
+        setQueryPlanPreview(data.plan || null);
+        setNotice("Query plan ready. Review clarifying questions, then click Search again to run.");
+      } catch (e) {
+        setError(e.message);
+        setQueryPlanPreview(null);
+      } finally {
+        setIsLoading(false);
+        setLoadingMessage("");
+      }
+      return;
+    }
+
+    if (planningMode && hasUnansweredRequiredQuestions(queryPlanPreview, clarifyingAnswers)) {
+      setError("Please answer the required clarifying questions before searching.");
+      return;
+    }
+
     setIsSearching(true);
     setIsLoading(true);
-    setLoadingMessage("Extracting keywords with AI...");
-    
+    setError("");
+
     try {
-      // Auto-extract keywords from query using AI
-      const extractData = await api("/extract-keywords", "POST", token, { query });
-      const extractedKeywords = extractData.keywords || [];
-      
-      // Update UI with extracted keywords
-      setAiExtractedKeywords(extractedKeywords);
-      setSelectedKeywords(extractedKeywords);
-      
+      let keywordsForSearch = [...selectedKeywords];
+      if (keywordsForSearch.length === 0) {
+        setLoadingMessage("Extracting keywords with AI...");
+        const extractData = await api("/extract-keywords", "POST", token, { query });
+        keywordsForSearch = extractData.keywords || [];
+        setAiExtractedKeywords(keywordsForSearch);
+        setSelectedKeywords(keywordsForSearch);
+      }
       setLoadingMessage("Searching papers...");
-      
-      // Now perform search with extracted keywords
+
       const usePlanning =
         searchMode === "llm_text" ||
         searchMode === "paper_aware" ||
@@ -450,7 +587,7 @@ export default function App() {
         use_query_planning: usePlanning,
         use_personalization: usePersonalization,
         excluded_keywords: excludedKeywords,
-        ai_extracted_keywords: extractedKeywords,
+        ai_extracted_keywords: keywordsForSearch,
         paper_context_id:
           searchMode === "paper_aware" || searchMode === "hybrid" ? paperContextId : null,
         relation_types:
@@ -467,8 +604,6 @@ export default function App() {
         warnings: data.warnings || [],
         query_plan: data.query_plan || null,
       });
-      
-      // Clear AI keywords after search (they are only for this search, not persistent filters)
       setAiExtractedKeywords([]);
       setSelectedKeywords([]);
     } catch (e) {
@@ -489,23 +624,7 @@ export default function App() {
     setPreviewPlanLoading(true);
     setError("");
     try {
-      const mode =
-        searchMode === "simple_live" ? "llm_text" : searchMode === "live" ? "simple_live" : searchMode;
-      const data = await api("/query-plan", "POST", token, {
-        topic_id: selectedTopicId,
-        original_query: query,
-        search_mode: mode,
-        paper_context_id:
-          searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
-            ? paperContextId
-            : null,
-        relation_types:
-          searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
-            ? relationTypes
-            : [],
-        clarifying_answers: clarifyingAnswers,
-        max_query_variants: 8,
-      });
+      const data = await api("/query-plan", "POST", token, buildQueryPlanRequestBody());
       setQueryPlanPreview(data.plan || null);
       setNotice("Query plan preview updated.");
     } catch (e) {
@@ -521,10 +640,13 @@ export default function App() {
     setIsExtractingKeywords(true);
     try {
       const data = await api("/extract-keywords", "POST", token, { query });
-      setAiExtractedKeywords(data.keywords || []);
-      setSelectedKeywords(data.keywords || []);
+      const kws = data.keywords || [];
+      setAiExtractedKeywords(kws);
+      setSelectedKeywords(kws);
+      setNotice(`Extracted ${kws.length} keyword(s). Adjust checkboxes before searching.`);
     } catch (e) {
       console.error("Failed to extract keywords:", e.message);
+      setError(e.message);
     } finally {
       setIsExtractingKeywords(false);
     }
@@ -891,11 +1013,11 @@ export default function App() {
                       <option value="simple_live">Simple live</option>
                       <option value="llm_text">LLM text (multi-query)</option>
                       <option value="paper_aware">Paper-aware (needs PDF)</option>
-                      <option value="hybrid">Hybrid (live + index)</option>
+                      <option value="hybrid">Hybrid (live + index, optional PDF)</option>
                     </select>
                     {(searchMode === "paper_aware" || searchMode === "hybrid") && (
                       <label style={{ fontSize: "13px", color: "#607473" }}>
-                        PDF{" "}
+                        {searchMode === "hybrid" ? "Optional PDF context" : "PDF"}{" "}
                         <input type="file" accept=".pdf" onChange={handlePaperUpload} />
                         {uploadedPaperName ? ` — ${uploadedPaperName} (#${paperContextId})` : ""}
                       </label>
@@ -956,6 +1078,14 @@ export default function App() {
                     <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { runSearch(); } }} placeholder="Describe the research question (AI will extract keywords automatically)" />
                     <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
                     <div className="search-source-pill">Semantic Scholar + arXiv</div>
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={extractKeywordsFromQuery}
+                      disabled={isExtractingKeywords || !query.trim()}
+                    >
+                      {isExtractingKeywords ? "Extracting…" : "Extract keywords"}
+                    </button>
                     {["llm_text", "paper_aware", "hybrid"].includes(searchMode) && (
                       <button
                         type="button"
@@ -992,17 +1122,33 @@ export default function App() {
                           {(queryPlanPreview.clarifying_questions || []).map((q) => (
                             <div key={q.id} style={{ marginBottom: "0.5rem" }}>
                               <div>{q.question}</div>
-                              <input
-                                className="field"
-                                style={{ marginTop: "4px", width: "100%", maxWidth: "480px" }}
-                                value={clarifyingAnswers[q.id] || ""}
-                                onChange={(e) =>
-                                  setClarifyingAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
-                                }
-                                placeholder="Your answer (optional)"
+                              {q.reason ? (
+                                <div style={{ fontSize: "12px", color: "#607473", marginTop: "2px" }}>
+                                  {q.reason}
+                                </div>
+                              ) : null}
+                              <ClarifyingAnswerField
+                                q={q}
+                                clarifyingAnswers={clarifyingAnswers}
+                                setClarifyingAnswers={setClarifyingAnswers}
                               />
                             </div>
                           ))}
+                        </div>
+                      )}
+                      {(queryPlanPreview.query_variants || []).length > 0 && (
+                        <div style={{ marginTop: "0.5rem" }}>
+                          <div style={{ fontWeight: 600, marginBottom: "6px" }}>Generated queries</div>
+                          <ul style={{ margin: 0, paddingLeft: "1.2rem" }}>
+                            {(queryPlanPreview.query_variants || []).map((v, i) => (
+                              <li key={i} style={{ marginBottom: "0.35rem" }}>
+                                <b>{v.type}</b> [{Number(v.priority).toFixed(2)}]: {v.query}
+                                {v.rationale ? (
+                                  <div style={{ fontSize: "12px", color: "#607473" }}>{v.rationale}</div>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
                         </div>
                       )}
                       <div style={{ marginTop: "0.5rem", color: "#607473" }}>
@@ -1016,8 +1162,10 @@ export default function App() {
                   {aiExtractedKeywords.length > 0 && (
                     <div style={{ marginTop: "0.75rem", padding: "0.75rem", backgroundColor: "rgba(24, 63, 62, 0.08)", borderRadius: "6px", border: "1px solid rgba(24, 63, 62, 0.12)" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem" }}>
-                        <strong style={{ fontSize: "14px", color: "#183f3e" }}>AI Extracted Keywords:</strong>
-                        <span style={{ color: "#607473", fontSize: "0.8rem" }}>(check/uncheck to include in search)</span>
+                        <strong style={{ fontSize: "14px", color: "#183f3e" }}>AI keywords for ranking</strong>
+                        <span style={{ color: "#607473", fontSize: "0.8rem" }}>
+                          (checked terms are sent with the next search; extract again to refresh)
+                        </span>
                       </div>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
                         {aiExtractedKeywords.map((keyword) => (
