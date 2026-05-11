@@ -4,13 +4,13 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from ..clients.openai_client import embed_text
+from ..clients.openai_client import embed_text, embed_texts
 from ..schemas import PaperProfile, QueryPlan
 from ..services.live_retrieval import live_candidate_search
 from ..services.search_scoring import (
     contains_excluded_terms,
     paper_dedupe_key,
-    paper_profile_compressed_query,
+    paper_profile_seed_queries,
     paper_profile_to_search_text,
     score_variant_components,
 )
@@ -100,46 +100,44 @@ def planned_multi_query_search(
                     entry["abstract"] = nab
                 entry.setdefault("matched_query_variants", []).append(match_entry)
 
-    cq = (
-        paper_profile_compressed_query(paper_profile)
-        if paper_profile is not None and search_mode in ("paper_aware", "hybrid")
-        else ""
-    )
-    if cq:
-        try:
-            pc_candidates = live_candidate_search(
-                query=cq,
-                topic_description=topic_description,
-                source_limit=max_candidates_per_query,
-                append_topic_description=False,
-            )
-        except Exception as e:
-            print(f"Warning: Paper profile compressed query failed: {e}")
-            pc_candidates = []
-        for candidate in pc_candidates or []:
-            if contains_excluded_terms(candidate, excluded_keywords):
+    if paper_profile is not None and search_mode in ("paper_aware", "hybrid"):
+        for seed_query in paper_profile_seed_queries(paper_profile, max_queries=3):
+            try:
+                pc_candidates = live_candidate_search(
+                    query=seed_query,
+                    topic_description=topic_description,
+                    source_limit=max_candidates_per_query,
+                    append_topic_description=False,
+                )
+            except Exception as e:
+                print(f"Warning: Paper profile seed query '{seed_query[:60]}' failed: {e}")
                 continue
-            key = paper_dedupe_key(candidate)
-            match_entry = {
-                "query": cq,
-                "type": "paper_profile",
-                "facet": "paper_profile",
-                "priority": 0.85,
-                "score": float(candidate.get("relevance_score", 0.0)),
-            }
-            if key not in pool:
-                c = dict(candidate)
-                c["matched_query_variants"] = [match_entry]
-                pool[key] = c
-            else:
-                entry = pool[key]
-                if float(candidate.get("relevance_score", 0) or 0) > float(entry.get("relevance_score", 0) or 0):
-                    entry["relevance_score"] = candidate.get("relevance_score", 0)
-                nab = (candidate.get("abstract") or "") or ""
-                eab = (entry.get("abstract") or "") or ""
-                if len(nab) > len(eab):
-                    entry["abstract"] = nab
-                entry.setdefault("matched_query_variants", []).append(match_entry)
+            for candidate in pc_candidates or []:
+                if contains_excluded_terms(candidate, excluded_keywords):
+                    continue
+                key = paper_dedupe_key(candidate)
+                match_entry = {
+                    "query": seed_query,
+                    "type": "paper_profile_seed",
+                    "facet": "paper_profile",
+                    "priority": 0.85,
+                    "score": float(candidate.get("relevance_score", 0.0)),
+                }
+                if key not in pool:
+                    c = dict(candidate)
+                    c["matched_query_variants"] = [match_entry]
+                    pool[key] = c
+                else:
+                    entry = pool[key]
+                    if float(candidate.get("relevance_score", 0) or 0) > float(
+                        entry.get("relevance_score", 0) or 0
+                    ):
+                        entry["relevance_score"] = candidate.get("relevance_score", 0)
+                    nab = (candidate.get("abstract") or "") or ""
+                    eab = (entry.get("abstract") or "") or ""
+                    if len(nab) > len(eab):
+                        entry["abstract"] = nab
+                    entry.setdefault("matched_query_variants", []).append(match_entry)
 
     if not pool:
         first_variant = query_plan.query_variants[0] if query_plan.query_variants else None
@@ -191,6 +189,20 @@ def planned_multi_query_search(
 
     tp = topic_profile if use_personalization else {}
     candidates_list = list(pool.values())
+    candidate_embeddings: dict[str, list[float]] = {}
+    if paper_profile is not None and candidates_list:
+        candidate_texts = [
+            f"{c.get('title', '')} {c.get('abstract', '')}".strip()[:8000] for c in candidates_list
+        ]
+        try:
+            vectors = embed_texts(candidate_texts)
+            candidate_embeddings = {
+                paper_dedupe_key(candidates_list[i]): vectors[i]
+                for i in range(min(len(candidates_list), len(vectors)))
+            }
+        except Exception as exc:
+            _log.warning("Batch candidate embeddings failed: %s", exc)
+
     for c in candidates_list:
         mv = c.get("matched_query_variants") or []
         eff_profile = (
@@ -198,6 +210,7 @@ def planned_multi_query_search(
             if search_mode in ("paper_aware", "hybrid") and paper_profile is not None
             else None
         )
+        dk = paper_dedupe_key(c)
         final, breakdown = score_variant_components(
             paper=c,
             original_query=original_query,
@@ -210,6 +223,7 @@ def planned_multi_query_search(
             paper_profile=eff_profile,
             relation_types=relation_types,
             paper_profile_embedding=profile_embedding,
+            candidate_embedding=candidate_embeddings.get(dk),
         )
         c["relevance_score"] = round(float(final) * 100, 2)
         c["score_breakdown"] = _scale_breakdown_to_display(breakdown)
@@ -307,8 +321,20 @@ def hybrid_planned_search(
                 _log.warning("Hybrid paper profile embedding precompute failed: %s", exc)
 
     tp = topic_profile if use_personalization else {}
+    hybrid_candidate_embeddings: dict[str, list[float]] = {}
+    if paper_profile is not None and out:
+        htexts = [f"{c.get('title', '')} {c.get('abstract', '')}".strip()[:8000] for c in out]
+        try:
+            hvecs = embed_texts(htexts)
+            hybrid_candidate_embeddings = {
+                paper_dedupe_key(out[i]): hvecs[i] for i in range(min(len(out), len(hvecs)))
+            }
+        except Exception as exc:
+            _log.warning("Hybrid batch candidate embeddings failed: %s", exc)
+
     for c in out:
         mv = c.get("matched_query_variants") or []
+        hdk = paper_dedupe_key(c)
         final, breakdown = score_variant_components(
             paper=c,
             original_query=original_query,
@@ -321,6 +347,7 @@ def hybrid_planned_search(
             paper_profile=paper_profile,
             relation_types=relation_types,
             paper_profile_embedding=profile_embedding,
+            candidate_embedding=hybrid_candidate_embeddings.get(hdk),
         )
         c["relevance_score"] = round(float(final) * 100, 2)
         bd = _scale_breakdown_to_display(breakdown)
