@@ -536,14 +536,12 @@ def search_topic(
     if payload.excluded_keywords:
         excluded = {keyword.strip().lower() for keyword in payload.excluded_keywords if keyword and keyword.strip()}
         if excluded:
-            topic_profile = {
-                "keywords": {
-                    keyword: weight
-                    for keyword, weight in (topic_profile.get("keywords") or {}).items()
-                    if keyword.strip().lower() not in excluded
-                },
-                "embedding": topic_profile.get("embedding") or [],
+            filtered_keywords = {
+                keyword: weight
+                for keyword, weight in (topic_profile.get("keywords") or {}).items()
+                if keyword.strip().lower() not in excluded
             }
+            topic_profile = {**topic_profile, "keywords": filtered_keywords}
 
     results: list = []
     query_plan_out = None
