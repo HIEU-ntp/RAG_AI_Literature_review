@@ -265,6 +265,8 @@ class QueryPlan(BaseModel):
 class QueryPlanRequest(BaseModel):
     topic_id: int
     original_query: str = Field(min_length=1)
+    search_mode: SearchMode = Field(default="llm_text")
+    paper_context_id: int | None = None
     clarifying_answers: dict[str, str] = Field(default_factory=dict)
     relation_types: list[RelationType] = Field(default_factory=list)
     max_query_variants: int = Field(default=8, ge=1, le=15)
