@@ -1,10 +1,34 @@
 """Query Planning Service - LLM-guided query plan generation and validation."""
 import json
 import uuid
-from typing import Any
+from typing import Optional
 
 from ..clients.openai_client import build_query_plan as llm_build_query_plan, extract_paper_profile as llm_extract_paper_profile
 from ..schemas import QueryPlan, ResearchIntent, QueryFacet, ClarifyingQuestion, QueryVariant, PaperProfile
+
+
+def build_fallback_query_plan(*, original_query: str, topic_description: str = "") -> QueryPlan:
+    oq = (original_query or "").strip() or "research"
+    original_variant = QueryVariant(
+        query=oq,
+        type="original",
+        priority=1.0,
+        rationale="Fallback because LLM query planning failed.",
+        avoid=[],
+    )
+    return QueryPlan(
+        plan_id=str(uuid.uuid4()),
+        research_intent=ResearchIntent(
+            primary_goal="Fallback search using original query",
+            problem_scope=topic_description or "Unknown",
+            key_terms=[],
+            facets=[],
+        ),
+        clarifying_questions=[],
+        query_variants=[original_variant],
+        confidence=0.0,
+        warnings=["LLM query planning failed; fallback to original query."],
+    )
 
 
 def build_query_plan(
@@ -12,25 +36,16 @@ def build_query_plan(
     topic_title: str,
     topic_description: str,
     original_query: str,
+    search_mode: str = "llm_text",
+    paper_profile: Optional[PaperProfile] = None,
     clarifying_answers: dict[str, str] | None = None,
     relation_types: list[str] | None = None,
     max_query_variants: int = 8,
 ) -> QueryPlan:
-    """
-    Generate a structured query plan from user's research description.
-    
-    Args:
-        topic_title: Title of the research topic
-        topic_description: Description of the research topic
-        original_query: Original user's search query
-        clarifying_answers: User's answers to clarifying questions
-        relation_types: Requested relation types for paper-aware mode
-        max_query_variants: Maximum number of query variants to generate
-    
-    Returns:
-        QueryPlan: Structured plan with research intent and query variants
-    """
-    # Call LLM to generate plan
+    paper_profile_json = ""
+    if paper_profile is not None:
+        paper_profile_json = json.dumps(paper_profile.model_dump(), ensure_ascii=False)
+
     plan_dict = llm_build_query_plan(
         topic_title=topic_title,
         topic_description=topic_description,
@@ -38,222 +53,194 @@ def build_query_plan(
         clarifying_answers=clarifying_answers or {},
         relation_types=relation_types or [],
         max_query_variants=max_query_variants,
+        search_mode=search_mode,
+        paper_profile_json=paper_profile_json,
     )
-    
-    # Sanitize and validate plan
-    plan_dict = sanitize_query_plan(plan_dict, max_query_variants=max_query_variants)
-    
-    # Ensure original query is always included
+
+    plan_dict = sanitize_query_plan(plan_dict, original_query=original_query, max_query_variants=max_query_variants)
+
+    original_query_clean = (original_query or "").strip()
+    if not original_query_clean:
+        original_query_clean = "research"
+
     original_variant = QueryVariant(
-        query=original_query,
+        query=original_query_clean,
         type="original",
         priority=1.0,
-        rationale="Original user query",
-        avoid=[]
+        rationale="Original user query (always first to prevent drift).",
+        avoid=[],
     )
-    
-    # Convert to QueryPlan object
+
     try:
         research_intent_data = plan_dict.get("research_intent", {})
         research_intent = ResearchIntent(
-            primary_goal=research_intent_data.get("primary_goal", original_query),
-            problem_scope=research_intent_data.get("problem_scope", topic_description),
-            key_terms=research_intent_data.get("key_terms", []),
+            primary_goal=research_intent_data.get("primary_goal", original_query_clean)[:2000],
+            problem_scope=research_intent_data.get("problem_scope", topic_description)[:4000],
+            key_terms=research_intent_data.get("key_terms", []) if isinstance(research_intent_data.get("key_terms"), list) else [],
             facets=[
                 QueryFacet(
                     name=f.get("name", ""),
-                    importance=f.get("importance", 0.5),
-                    keywords=f.get("keywords", [])
+                    importance=float(f.get("importance", 0.5) or 0.5),
+                    keywords=f.get("keywords", []) if isinstance(f.get("keywords"), list) else [],
                 )
                 for f in research_intent_data.get("facets", [])
-            ]
+                if isinstance(f, dict) and f.get("name")
+            ],
         )
-        
-        # Build clarifying questions
-        clarifying_qs = [
-            ClarifyingQuestion(
-                id=q.get("id", str(uuid.uuid4())),
-                question=q.get("question", ""),
-                required=q.get("required", False)
-            )
-            for q in plan_dict.get("clarifying_questions", [])
-        ]
-        
-        # Build query variants, always include original
-        query_variants = []
-        seen_queries = {original_query.lower()}
-        
-        for v in plan_dict.get("query_variants", []):
-            query_lower = v.get("query", "").lower().strip()
-            if query_lower and query_lower not in seen_queries:
-                seen_queries.add(query_lower)
-                variant = QueryVariant(
-                    query=v.get("query", ""),
-                    type=v.get("type", "expanded"),
-                    priority=min(1.0, max(0.0, v.get("priority", 0.5))),
-                    rationale=v.get("rationale", ""),
-                    avoid=v.get("avoid", [])
+
+        clarifying_qs = []
+        for q in plan_dict.get("clarifying_questions", []):
+            if not isinstance(q, dict):
+                continue
+            qid = q.get("id") or str(uuid.uuid4())
+            qtext = (q.get("question") or "").strip()
+            if len(qtext) < 3:
+                continue
+            opts = q.get("options", [])
+            if not isinstance(opts, list):
+                opts = []
+            eat = q.get("expected_answer_type", "free_text")
+            if eat not in ("single_choice", "multi_choice", "free_text"):
+                eat = "free_text"
+            clarifying_qs.append(
+                ClarifyingQuestion(
+                    id=str(qid),
+                    question=qtext,
+                    reason=(q.get("reason") or "")[:500],
+                    options=[str(x) for x in opts][:20],
+                    required=bool(q.get("required", False)),
+                    expected_answer_type=eat,
                 )
-                query_variants.append(variant)
-        
-        # Add original if not present
-        if original_query.lower() not in seen_queries:
-            query_variants.insert(0, original_variant)
-        
-        # Cap variants
+            )
+
+        query_variants: list[QueryVariant] = [original_variant]
+        seen_queries = {original_query_clean.lower()}
+
+        for v in plan_dict.get("query_variants", []):
+            if not isinstance(v, dict):
+                continue
+            query_text = (v.get("query") or "").strip()
+            if not query_text:
+                continue
+            qkey = query_text.lower()
+            if qkey in seen_queries:
+                continue
+            seen_queries.add(qkey)
+            query_variants.append(
+                QueryVariant(
+                    query=query_text,
+                    type=v.get("type", "expanded"),
+                    priority=min(1.0, max(0.0, float(v.get("priority", 0.7) or 0.7))),
+                    rationale=(v.get("rationale") or v.get("reason") or "")[:500],
+                    avoid=v.get("avoid", []) if isinstance(v.get("avoid"), list) else [],
+                )
+            )
+
         query_variants = query_variants[:max_query_variants]
-        
-        query_plan = QueryPlan(
-            plan_id=plan_dict.get("plan_id", str(uuid.uuid4())),
+
+        return QueryPlan(
+            plan_id=str(plan_dict.get("plan_id") or uuid.uuid4()),
             research_intent=research_intent,
             clarifying_questions=clarifying_qs,
             query_variants=query_variants,
-            confidence=min(1.0, max(0.0, plan_dict.get("confidence", 0.8))),
-            warnings=plan_dict.get("warnings", [])
+            confidence=min(1.0, max(0.0, float(plan_dict.get("confidence", 0.8) or 0.8))),
+            warnings=list(plan_dict.get("warnings", [])) if isinstance(plan_dict.get("warnings"), list) else [],
         )
-        
-        return query_plan
     except Exception as e:
-        # Fallback: create minimal plan
-        return QueryPlan(
-            plan_id=str(uuid.uuid4()),
-            research_intent=ResearchIntent(
-                primary_goal=original_query,
-                problem_scope=topic_description,
-                key_terms=original_query.split()[:5],
-                facets=[]
-            ),
-            clarifying_questions=[],
-            query_variants=[original_variant],
-            confidence=0.3,
-            warnings=[f"Query plan generation failed: {str(e)}"]
-        )
+        return build_fallback_query_plan(original_query=original_query_clean, topic_description=topic_description)
 
 
-def sanitize_query_plan(plan: dict, max_query_variants: int = 8) -> dict:
-    """
-    Validate and sanitize query plan to remove invalid/duplicate queries.
-    
-    Rules:
-    1. Ensure JSON object parses
-    2. Remove duplicate query variants after normalizing
-    3. Drop queries with fewer than 2 meaningful tokens
-    4. Drop queries longer than 18 words
-    5. Drop queries containing fabricated citations
-    6. Ensure priority and confidence between 0 and 1
-    7. If no valid queries, use fallback
-    8. Always include original query as protected variant
-    """
+def sanitize_query_plan(plan: dict, *, original_query: str, max_query_variants: int = 8) -> dict:
     if not isinstance(plan, dict):
         plan = {}
-    
-    # Sanitize query variants
+
     variants = plan.get("query_variants", [])
     if not isinstance(variants, list):
         variants = []
-    
+
     sanitized_variants = []
-    seen_queries = set()
-    
+    seen_queries: set[str] = set()
+
     for variant in variants:
         if not isinstance(variant, dict):
             continue
-        
-        query = variant.get("query", "").strip()
+
+        query = (variant.get("query") or "").strip()
         if not query:
             continue
-        
-        # Normalize for deduplication
+
         query_lower = query.lower()
         if query_lower in seen_queries:
             continue
-        
-        # Check token count (2-18 words)
+
         tokens = query.split()
-        if len(tokens) < 2 or len(tokens) > 18:
+        if len(tokens) < 1 or len(tokens) > 18:
             continue
-        
-        # Check for fabricated citations (basic heuristic)
-        if any(f"{year}" in query for year in range(2000, 2026)) and any(name in query for name in ["et al", "Smith", "Johnson"]):
-            continue
-        
-        # Ensure priority is valid
+
         priority = variant.get("priority", 0.5)
         try:
             priority = float(priority)
             priority = min(1.0, max(0.0, priority))
         except (ValueError, TypeError):
             priority = 0.5
-        
+
         seen_queries.add(query_lower)
-        sanitized_variants.append({
-            "query": query,
-            "type": variant.get("type", "expanded"),
-            "priority": priority,
-            "rationale": variant.get("rationale", ""),
-            "avoid": variant.get("avoid", []) if isinstance(variant.get("avoid"), list) else []
-        })
-    
-    # Ensure confidence is valid
+        sanitized_variants.append(
+            {
+                "query": query,
+                "type": variant.get("type", "expanded"),
+                "priority": priority,
+                "rationale": variant.get("rationale", variant.get("reason", "")),
+                "avoid": variant.get("avoid", []) if isinstance(variant.get("avoid"), list) else [],
+            }
+        )
+
+    sanitized_variants = sanitized_variants[: max(0, max_query_variants - 1)]
+
     confidence = plan.get("confidence", 0.8)
     try:
         confidence = float(confidence)
         confidence = min(1.0, max(0.0, confidence))
     except (ValueError, TypeError):
         confidence = 0.8
-    
-    # Cap variants
-    sanitized_variants = sanitized_variants[:max_query_variants]
-    
-    # If no variants, provide fallback
-    if not sanitized_variants:
-        sanitized_variants = [
-            {
-                "query": plan.get("original_query", "research"),
-                "type": "fallback",
-                "priority": 1.0,
-                "rationale": "Fallback query due to validation failure",
-                "avoid": []
-            }
-        ]
-    
+
+    warnings = plan.get("warnings", [])
+    if not isinstance(warnings, list):
+        warnings = []
+    oq = (original_query or "").strip().lower()
+    if oq:
+        for v in sanitized_variants:
+            vt = (v.get("query") or "").strip().lower()
+            if vt and oq not in vt and all(tok not in vt for tok in oq.split() if len(tok) > 3):
+                pass
+
     plan["query_variants"] = sanitized_variants
     plan["confidence"] = confidence
-    plan["warnings"] = plan.get("warnings", [])
-    
-    # Ensure research_intent exists
+    plan["warnings"] = warnings
+
     if "research_intent" not in plan or not isinstance(plan["research_intent"], dict):
         plan["research_intent"] = {
             "primary_goal": "",
             "problem_scope": "",
             "key_terms": [],
-            "facets": []
+            "facets": [],
         }
-    
+
     return plan
 
 
 def flatten_query_variants(plan: QueryPlan) -> list[dict]:
-    """
-    Extract prioritized query variants from plan for retrieval.
-    
-    Returns:
-        List of query variant dicts sorted by priority (highest first)
-    """
     variants = [
         {
             "query": v.query,
             "type": v.type,
             "priority": v.priority,
             "rationale": v.rationale,
-            "avoid": v.avoid
+            "avoid": v.avoid,
         }
         for v in plan.query_variants
     ]
-    
-    # Sort by priority (highest first)
     variants.sort(key=lambda v: v["priority"], reverse=True)
-    
     return variants
 
 
@@ -264,48 +251,38 @@ def extract_paper_profile(
     filename: str,
     pdf_text: str,
 ) -> PaperProfile:
-    """
-    Extract structured paper profile from uploaded PDF.
-    
-    Args:
-        topic_title: Title of the research topic
-        topic_description: Description of the research topic
-        filename: Name of the uploaded PDF file
-        pdf_text: Extracted text from PDF
-    
-    Returns:
-        PaperProfile: Structured profile of the paper
-    """
     profile_dict = llm_extract_paper_profile(
         topic_title=topic_title,
         topic_description=topic_description,
         filename=filename,
         pdf_text=pdf_text,
     )
-    
+
+    def _list(key: str) -> list[str]:
+        v = profile_dict.get(key)
+        if isinstance(v, list):
+            return [str(x) for x in v if str(x).strip()]
+        return []
+
     try:
         return PaperProfile(
-            title=profile_dict.get("title", filename),
-            abstract=profile_dict.get("abstract", ""),
-            problem=profile_dict.get("problem", ""),
-            task=profile_dict.get("task", ""),
-            methods=profile_dict.get("methods", []) if isinstance(profile_dict.get("methods"), list) else [],
-            datasets=profile_dict.get("datasets", []) if isinstance(profile_dict.get("datasets"), list) else [],
-            baselines=profile_dict.get("baselines", []) if isinstance(profile_dict.get("baselines"), list) else [],
-            limitations=profile_dict.get("limitations", []) if isinstance(profile_dict.get("limitations"), list) else [],
-            key_terms=profile_dict.get("key_terms", []) if isinstance(profile_dict.get("key_terms"), list) else [],
-            search_intent_suggestions=profile_dict.get("search_intent_suggestions", []) if isinstance(profile_dict.get("search_intent_suggestions"), list) else [],
+            title=profile_dict.get("title", filename) or filename,
+            abstract=profile_dict.get("abstract", "") or "",
+            abstract_summary=profile_dict.get("abstract_summary", "") or "",
+            problem=profile_dict.get("problem", "") or "",
+            task=profile_dict.get("task", "") or "",
+            domain=profile_dict.get("domain", "") or "",
+            methods=_list("methods"),
+            datasets=_list("datasets"),
+            metrics=_list("metrics"),
+            baselines=_list("baselines"),
+            limitations=_list("limitations"),
+            key_terms=_list("key_terms"),
+            contributions=_list("contributions"),
+            future_work=_list("future_work"),
+            related_work_seeds=_list("related_work_seeds"),
+            search_intent_suggestions=_list("search_intent_suggestions"),
+            confidence=float(profile_dict.get("confidence") or 0.0),
         )
-    except Exception as e:
-        return PaperProfile(
-            title=filename,
-            abstract="",
-            problem="",
-            task="",
-            methods=[],
-            datasets=[],
-            baselines=[],
-            limitations=[],
-            key_terms=[],
-            search_intent_suggestions=[],
-        )
+    except Exception:
+        return PaperProfile(title=filename or "paper")
