@@ -1,6 +1,7 @@
 import json
 import sys
 from fastapi import Depends, FastAPI, HTTPException, Query, UploadFile, File
+from pydantic import ValidationError
 from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
@@ -57,8 +58,14 @@ from .services.literature_review import build_saved_paper_review
 from .services.live_retrieval import live_rag_search
 from .services.multi_query_retrieval import planned_multi_query_search, hybrid_planned_search
 from .services.paper_context import extract_pdf_text_from_upload, validate_pdf_file
-from .services.personalization import get_topic_profile
-from .services.personalization import block_profile_keyword, load_user_profile, log_user_event, rebuild_user_profile
+from .services.personalization import (
+    block_profile_keyword,
+    get_topic_profile,
+    load_user_profile,
+    log_user_event,
+    rebuild_user_profile,
+)
+from .services.search_scoring import contains_excluded_terms
 from .services.query_planning import build_fallback_query_plan, build_query_plan, extract_paper_profile
 from .clients.openai_client import summarize_relevance
 from .settings import settings
@@ -497,6 +504,42 @@ def _query_plan_log_payload(
     return json.dumps(data, ensure_ascii=False)
 
 
+def _query_plan_from_payload_or_llm(
+    *,
+    payload: SearchRequest,
+    topic: ResearchTopic,
+    search_mode: str,
+    paper_profile: PaperProfile | None,
+    relation_types: list[str],
+    response_warnings: list[str],
+) -> QueryPlan:
+    ov = payload.query_plan_override
+    if ov is not None:
+        try:
+            plan = QueryPlan.model_validate(ov)
+        except ValidationError as e:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid query_plan_override: {e}",
+            ) from e
+        return plan
+    try:
+        return build_query_plan(
+            topic_title=topic.title,
+            topic_description=topic.description,
+            original_query=payload.query,
+            search_mode=search_mode,
+            paper_profile=paper_profile,
+            clarifying_answers=payload.clarifying_answers or {},
+            relation_types=relation_types,
+            max_query_variants=payload.max_query_variants,
+        )
+    except Exception as e:
+        print(f"Query planning failed ({search_mode}): {e}")
+        response_warnings.append("LLM query planning failed; using fallback plan.")
+        return build_fallback_query_plan(original_query=payload.query, topic_description=topic.description)
+
+
 @app.post("/search", response_model=SearchResponse)
 def search_topic(
     payload: SearchRequest,
@@ -549,32 +592,34 @@ def search_topic(
     effective_mode = payload.search_mode
 
     if payload.search_mode == "simple_live" and not payload.use_query_planning:
-        results = live_rag_search(
+        ex_kw = payload.excluded_keywords or []
+        fetch_k = payload.top_k
+        if ex_kw:
+            fetch_k = min(50, max(payload.top_k * 3, payload.top_k))
+        raw_live = live_rag_search(
             query=payload.query,
             topic_description=topic.description,
-            top_k=payload.top_k,
+            top_k=fetch_k,
             topic_profile=topic_profile,
             user_id=current_user.id,
             topic_id=topic.id,
         )
+        if ex_kw:
+            filtered_live = [p for p in raw_live if not contains_excluded_terms(p, ex_kw)]
+            results = filtered_live[: payload.top_k]
+        else:
+            results = raw_live[: payload.top_k]
 
     elif payload.search_mode == "llm_text" or (payload.search_mode == "simple_live" and payload.use_query_planning):
         effective_mode = "llm_text"
-        try:
-            query_plan_out = build_query_plan(
-                topic_title=topic.title,
-                topic_description=topic.description,
-                original_query=payload.query,
-                search_mode="llm_text",
-                paper_profile=None,
-                clarifying_answers=payload.clarifying_answers or {},
-                relation_types=[],
-                max_query_variants=payload.max_query_variants,
-            )
-        except Exception as e:
-            print(f"Query planning failed: {e}")
-            query_plan_out = build_fallback_query_plan(original_query=payload.query, topic_description=topic.description)
-            response_warnings.append("LLM query planning failed; using fallback plan.")
+        query_plan_out = _query_plan_from_payload_or_llm(
+            payload=payload,
+            topic=topic,
+            search_mode="llm_text",
+            paper_profile=None,
+            relation_types=[],
+            response_warnings=response_warnings,
+        )
 
         db.add(
             QueryPlanLog(
@@ -622,21 +667,14 @@ def search_topic(
             paper_context_id=payload.paper_context_id,
         )
 
-        try:
-            query_plan_out = build_query_plan(
-                topic_title=topic.title,
-                topic_description=topic.description,
-                original_query=payload.query,
-                search_mode="paper_aware",
-                paper_profile=paper_profile,
-                clarifying_answers=payload.clarifying_answers or {},
-                relation_types=[str(x) for x in (payload.relation_types or [])],
-                max_query_variants=payload.max_query_variants,
-            )
-        except Exception as e:
-            print(f"Paper-aware query planning failed: {e}")
-            query_plan_out = build_fallback_query_plan(original_query=payload.query, topic_description=topic.description)
-            response_warnings.append("Query planning failed; using fallback plan.")
+        query_plan_out = _query_plan_from_payload_or_llm(
+            payload=payload,
+            topic=topic,
+            search_mode="paper_aware",
+            paper_profile=paper_profile,
+            relation_types=[str(x) for x in (payload.relation_types or [])],
+            response_warnings=response_warnings,
+        )
 
         db.add(
             QueryPlanLog(
@@ -687,21 +725,14 @@ def search_topic(
             )
             hybrid_ctx_id = payload.paper_context_id
             hybrid_relations = [str(x) for x in (payload.relation_types or [])]
-        try:
-            query_plan_out = build_query_plan(
-                topic_title=topic.title,
-                topic_description=topic.description,
-                original_query=payload.query,
-                search_mode="hybrid",
-                paper_profile=hybrid_paper,
-                clarifying_answers=payload.clarifying_answers or {},
-                relation_types=hybrid_relations,
-                max_query_variants=payload.max_query_variants,
-            )
-        except Exception as e:
-            print(f"Hybrid query planning failed: {e}")
-            query_plan_out = build_fallback_query_plan(original_query=payload.query, topic_description=topic.description)
-            response_warnings.append("Query planning failed; using fallback plan.")
+        query_plan_out = _query_plan_from_payload_or_llm(
+            payload=payload,
+            topic=topic,
+            search_mode="hybrid",
+            paper_profile=hybrid_paper,
+            relation_types=hybrid_relations,
+            response_warnings=response_warnings,
+        )
 
         db.add(
             QueryPlanLog(
