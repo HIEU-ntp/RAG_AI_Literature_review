@@ -1,7 +1,7 @@
 """Query Planning Service - LLM-guided query plan generation and validation."""
 import json
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from ..clients.openai_client import build_query_plan as llm_build_query_plan, extract_paper_profile as llm_extract_paper_profile
 from ..schemas import QueryPlan, ResearchIntent, QueryFacet, ClarifyingQuestion, QueryVariant, PaperProfile
@@ -38,7 +38,7 @@ def build_query_plan(
     original_query: str,
     search_mode: str = "llm_text",
     paper_profile: Optional[PaperProfile] = None,
-    clarifying_answers: dict[str, str] | None = None,
+    clarifying_answers: dict[str, Any] | None = None,
     relation_types: list[str] | None = None,
     max_query_variants: int = 8,
 ) -> QueryPlan:
