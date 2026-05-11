@@ -81,6 +81,17 @@ export default function App() {
   const [editedReview, setEditedReview] = useState("");
   const [isSavingReview, setIsSavingReview] = useState(false);
 
+  const [searchMode, setSearchMode] = useState("simple_live");
+  const [paperContextId, setPaperContextId] = useState(null);
+  const [uploadedPaperName, setUploadedPaperName] = useState("");
+  const [relationTypes, setRelationTypes] = useState([
+    "same_problem",
+    "same_method",
+    "improve_limitation",
+  ]);
+  const [clarifyingAnswers, setClarifyingAnswers] = useState({});
+  const [lastSearchMeta, setLastSearchMeta] = useState(null);
+
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
     [topics, selectedTopicId]
@@ -345,8 +356,47 @@ export default function App() {
     setEditingTopicDescription("");
   }
 
+  async function handlePaperUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file || !token || !selectedTopicId) return;
+    setIsLoading(true);
+    setLoadingMessage("Uploading PDF...");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const resp = await fetch(`${API_BASE}/paper-context/upload?topic_id=${selectedTopicId}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+      const text = await resp.text();
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = null;
+        }
+      }
+      if (!resp.ok) throw new Error(data?.detail || text || `HTTP ${resp.status}`);
+      setPaperContextId(data.id);
+      setUploadedPaperName(data.filename || file.name);
+      setNotice("PDF uploaded. You can run paper-aware search.");
+    } catch (err) {
+      setError(err.message || "Upload failed");
+    } finally {
+      setIsLoading(false);
+      setLoadingMessage("");
+      e.target.value = "";
+    }
+  }
+
   async function runSearch() {
     if (!query.trim() || !token) return;
+    if ((searchMode === "paper_aware" || searchMode === "hybrid") && !paperContextId) {
+      setError("Upload a PDF first for paper-aware or hybrid search.");
+      return;
+    }
     
     setIsSearching(true);
     setIsLoading(true);
@@ -364,16 +414,33 @@ export default function App() {
       setLoadingMessage("Searching papers...");
       
       // Now perform search with extracted keywords
+      const usePlanning =
+        searchMode === "llm_text" ||
+        searchMode === "paper_aware" ||
+        searchMode === "hybrid";
+
       const data = await api("/search", "POST", token, {
         topic_id: selectedTopicId,
         query,
         top_k: Number(topK),
-        search_mode: "live",
+        search_mode: searchMode === "live" ? "simple_live" : searchMode,
+        use_query_planning: usePlanning,
         use_personalization: usePersonalization,
         excluded_keywords: excludedKeywords,
         ai_extracted_keywords: extractedKeywords,
+        paper_context_id:
+          searchMode === "paper_aware" || searchMode === "hybrid" ? paperContextId : null,
+        relation_types: searchMode === "paper_aware" ? relationTypes : [],
+        clarifying_answers: clarifyingAnswers,
+        max_query_variants: 8,
+        max_candidates_per_query: 20,
       });
       setResults(data.results || []);
+      setLastSearchMeta({
+        search_mode: data.search_mode,
+        warnings: data.warnings || [],
+        query_plan: data.query_plan || null,
+      });
       
       // Clear AI keywords after search (they are only for this search, not persistent filters)
       setAiExtractedKeywords([]);
@@ -751,6 +818,71 @@ export default function App() {
                     </label>
                   </div>
 
+                  <div style={{ marginBottom: "1rem", display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center" }}>
+                    <label style={{ color: "#607473", fontSize: "13px" }}>Search mode</label>
+                    <select
+                      className="field"
+                      style={{ maxWidth: "220px" }}
+                      value={searchMode}
+                      onChange={(e) => {
+                        setSearchMode(e.target.value);
+                        if (e.target.value !== "paper_aware" && e.target.value !== "hybrid") {
+                          setPaperContextId(null);
+                          setUploadedPaperName("");
+                        }
+                      }}
+                    >
+                      <option value="simple_live">Simple live</option>
+                      <option value="llm_text">LLM text (multi-query)</option>
+                      <option value="paper_aware">Paper-aware (needs PDF)</option>
+                      <option value="hybrid">Hybrid (live + index)</option>
+                    </select>
+                    {(searchMode === "paper_aware" || searchMode === "hybrid") && (
+                      <label style={{ fontSize: "13px", color: "#607473" }}>
+                        PDF{" "}
+                        <input type="file" accept=".pdf" onChange={handlePaperUpload} />
+                        {uploadedPaperName ? ` — ${uploadedPaperName} (#${paperContextId})` : ""}
+                      </label>
+                    )}
+                  </div>
+
+                  {searchMode === "paper_aware" && (
+                    <div style={{ marginBottom: "1rem", fontSize: "13px", color: "#607473" }}>
+                      <span style={{ display: "block", marginBottom: "6px" }}>Relation focus</span>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                        {[
+                          ["same_problem", "Same problem"],
+                          ["same_method", "Same method"],
+                          ["same_dataset", "Same dataset"],
+                          ["improve_limitation", "Limitations"],
+                          ["compare_baseline", "Baselines"],
+                          ["survey_background", "Survey"],
+                          ["recent_extensions", "Recent work"],
+                          ["opposite_or_contrastive", "Contrastive"],
+                        ].map(([id, label]) => (
+                          <label key={id} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                            <input
+                              type="checkbox"
+                              checked={relationTypes.includes(id)}
+                              onChange={() => {
+                                setRelationTypes((prev) =>
+                                  prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                                );
+                              }}
+                            />
+                            {label}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {lastSearchMeta?.warnings?.length > 0 && (
+                    <div className="alert alert-error" style={{ marginBottom: "1rem" }}>
+                      {lastSearchMeta.warnings.join(" ")}
+                    </div>
+                  )}
+
                   <div className="search-bar">
                     <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { runSearch(); } }} placeholder="Describe the research question (AI will extract keywords automatically)" />
                     <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
@@ -1036,72 +1168,104 @@ export default function App() {
               <h2 style={{ marginTop: 0 }}>Score Breakdown</h2>
               <p><strong>Paper:</strong> {selectedScoreItem.title}</p>
               <p><strong>Final Score:</strong> {selectedScoreItem.relevance_score}/100</p>
-              
-              <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
-                <h4 style={{ marginTop: 0 }}>Calculation Formula:</h4>
-                <code style={{ display: "block", marginTop: "0.5rem", fontSize: "0.9rem" }}>
-                  final_score = 0.65 × base_score + 0.20 × embedding_score + 0.15 × keyword_score
-                </code>
-              </div>
-              
-              <div style={{ marginTop: "1rem" }}>
-                <h4>Score Components:</h4>
-                <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
-                  <thead>
-                    <tr style={{ borderBottom: "2px solid #ddd" }}>
-                      <th style={{ textAlign: "left", padding: "0.5rem" }}>Component</th>
-                      <th style={{ textAlign: "right", padding: "0.5rem" }}>Score</th>
-                      <th style={{ textAlign: "right", padding: "0.5rem" }}>Weight</th>
-                      <th style={{ textAlign: "right", padding: "0.5rem" }}>Contribution</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr style={{ borderBottom: "1px solid #eee" }}>
-                      <td style={{ padding: "0.5rem" }}>Base Score</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.base_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>40%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.base_score || 0) * 0.4).toFixed(2)}</td>
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #eee" }}>
-                      <td style={{ padding: "0.5rem" }}>Embedding Score</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.embedding_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>15%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.embedding_score || 0) * 0.15).toFixed(2)}</td>
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #eee" }}>
-                      <td style={{ padding: "0.5rem" }}>Keyword Score</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.keyword_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>10%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.keyword_score || 0) * 0.1).toFixed(2)}</td>
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #eee" }}>
-                      <td style={{ padding: "0.5rem" }}>AI Keyword Score</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.ai_keyword_score || 0}</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>35%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.ai_keyword_score || 0) * 0.35).toFixed(2)}</td>
-                    </tr>
-                    <tr style={{ fontWeight: "bold", borderTop: "2px solid #ddd" }}>
-                      <td style={{ padding: "0.5rem" }}>Total</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>-</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>100%</td>
-                      <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.relevance_score}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              
-              <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#e8f5e9", borderRadius: "4px", fontSize: "0.85rem" }}>
-                <strong>Calculation Formula:</strong>
-                <div style={{ marginTop: "0.5rem", fontFamily: "monospace", fontSize: "0.9rem" }}>
-                  final_score = 0.40 × base_score + 0.15 × embedding_score + 0.10 × keyword_score + 0.35 × ai_keyword_score
+              <p style={{ fontSize: "0.85rem", color: "#666" }}>
+                Mode: <strong>{selectedScoreItem.score_breakdown?.mode || "simple_live"}</strong>
+              </p>
+
+              {["llm_text", "paper_aware", "hybrid"].includes(selectedScoreItem.score_breakdown?.mode) ? (
+                <div style={{ marginTop: "1rem" }}>
+                  <h4>Components (0–100 scale)</h4>
+                  <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "2px solid #ddd" }}>
+                        <th style={{ textAlign: "left", padding: "0.5rem" }}>Field</th>
+                        <th style={{ textAlign: "right", padding: "0.5rem" }}>Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(selectedScoreItem.score_breakdown || {})
+                        .filter(
+                          ([k, v]) =>
+                            k !== "weights" &&
+                            k !== "mode" &&
+                            typeof v === "number"
+                        )
+                        .map(([k, v]) => (
+                          <tr key={k} style={{ borderBottom: "1px solid #eee" }}>
+                            <td style={{ padding: "0.5rem" }}>{k}</td>
+                            <td style={{ textAlign: "right", padding: "0.5rem" }}>{Number(v).toFixed(2)}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                  {selectedScoreItem.matched_query_variants?.length > 0 && (
+                    <div style={{ marginTop: "1rem" }}>
+                      <h4>Matched query variants</h4>
+                      <ul style={{ fontSize: "0.8rem", paddingLeft: "1.2rem" }}>
+                        {selectedScoreItem.matched_query_variants.slice(0, 8).map((m, i) => (
+                          <li key={i}>
+                            {(m.query || "").slice(0, 80)}… ({m.type}) score {Number(m.score || 0).toFixed(2)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
-                <ul style={{ marginTop: "0.75rem", paddingLeft: "1.2rem" }}>
-                  <li><strong>Base Score (40%):</strong> Điểm từ semantic search (vector similarity với query)</li>
-                  <li><strong>Embedding Score (15%):</strong> Cosine similarity giữa topic embedding và paper embedding</li>
-                  <li><strong>Keyword Score (10%):</strong> Độ khớp keywords từ topic description + annotation keywords</li>
-                  <li><strong>AI Keyword Score (35%):</strong> Độ khớp với AI extracted keywords từ search query</li>
-                </ul>
-              </div>
+              ) : (
+                <>
+                  <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
+                    <h4 style={{ marginTop: 0 }}>Calculation Formula:</h4>
+                    <code style={{ display: "block", marginTop: "0.5rem", fontSize: "0.9rem" }}>
+                      final_score = 0.65 × base_score + 0.20 × embedding_score + 0.15 × keyword_score
+                    </code>
+                  </div>
+                  <div style={{ marginTop: "1rem" }}>
+                    <h4>Score Components:</h4>
+                    <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
+                      <thead>
+                        <tr style={{ borderBottom: "2px solid #ddd" }}>
+                          <th style={{ textAlign: "left", padding: "0.5rem" }}>Component</th>
+                          <th style={{ textAlign: "right", padding: "0.5rem" }}>Score</th>
+                          <th style={{ textAlign: "right", padding: "0.5rem" }}>Weight</th>
+                          <th style={{ textAlign: "right", padding: "0.5rem" }}>Contribution</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style={{ borderBottom: "1px solid #eee" }}>
+                          <td style={{ padding: "0.5rem" }}>Base Score</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.base_score || 0}</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>40%</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.base_score || 0) * 0.4).toFixed(2)}</td>
+                        </tr>
+                        <tr style={{ borderBottom: "1px solid #eee" }}>
+                          <td style={{ padding: "0.5rem" }}>Embedding Score</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.embedding_score || 0}</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>15%</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.embedding_score || 0) * 0.15).toFixed(2)}</td>
+                        </tr>
+                        <tr style={{ borderBottom: "1px solid #eee" }}>
+                          <td style={{ padding: "0.5rem" }}>Keyword Score</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.keyword_score || 0}</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>10%</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.keyword_score || 0) * 0.1).toFixed(2)}</td>
+                        </tr>
+                        <tr style={{ borderBottom: "1px solid #eee" }}>
+                          <td style={{ padding: "0.5rem" }}>AI Keyword Score</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.ai_keyword_score || 0}</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>35%</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.ai_keyword_score || 0) * 0.35).toFixed(2)}</td>
+                        </tr>
+                        <tr style={{ fontWeight: "bold", borderTop: "2px solid #ddd" }}>
+                          <td style={{ padding: "0.5rem" }}>Total</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>-</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>100%</td>
+                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.relevance_score}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
               
               <button 
                 className="button button-primary" 
