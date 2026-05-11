@@ -106,3 +106,35 @@ def validate_pdf_file(file_bytes: bytes, filename: str) -> tuple[bool, str]:
         return False, f"File exceeds {MAX_UPLOAD_MB}MB limit"
     
     return True, ""
+
+
+def build_llm_paper_context(full_text: str, max_chars: int = 30000) -> str:
+    if not (full_text or "").strip():
+        return ""
+    lower = full_text.lower()
+    sections: dict[str, str] = {}
+
+    def grab(label: str, *needles: str) -> None:
+        for n in needles:
+            idx = lower.find(n)
+            if idx >= 0:
+                chunk = full_text[idx : idx + 8000]
+                sections[label] = chunk
+                return
+
+    grab("abstract", "abstract", "summary")
+    grab("introduction", "introduction", "1. introduction", "i. introduction")
+    grab("method", "methodology", "methods", "approach", "model")
+    grab("experiments", "experiments", "evaluation", "results", "empirical")
+    grab("limitations", "limitations", "limitation", "discussion")
+    grab("conclusion", "conclusion", "conclusions", "future work")
+
+    parts = []
+    for name in ["abstract", "introduction", "method", "experiments", "limitations", "conclusion"]:
+        if name in sections:
+            parts.append(f"## {name}\n{sections[name][:5000]}")
+
+    context = "\n\n".join(parts)
+    if len(context) < 3000:
+        context = full_text[:max_chars]
+    return context[:max_chars]
