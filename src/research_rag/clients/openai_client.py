@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from openai import OpenAI
 
+from ..services.paper_context import build_llm_paper_context
 from ..settings import settings
 
 
@@ -10,6 +11,20 @@ def get_openai_client() -> OpenAI:
     if not settings.openai_api_key:
         raise RuntimeError("OPENAI_API_KEY is not configured")
     return OpenAI(api_key=settings.openai_api_key)
+
+
+def parse_json_object(raw: str) -> dict:
+    raw = (raw or "").strip()
+    try:
+        out = json.loads(raw)
+        return out if isinstance(out, dict) else {}
+    except json.JSONDecodeError:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start >= 0 and end > start:
+            out = json.loads(raw[start : end + 1])
+            return out if isinstance(out, dict) else {}
+        raise
 
 
 def embed_text(text: str) -> list[float]:
@@ -191,6 +206,8 @@ def build_query_plan(
     clarifying_answers: dict[str, str] | None = None,
     relation_types: list[str] | None = None,
     max_query_variants: int = 8,
+    search_mode: str = "llm_text",
+    paper_profile_json: str = "",
 ) -> dict:
     """Call LLM to generate structured query plan with research intent and query variants."""
     if not settings.openai_api_key:
@@ -220,24 +237,33 @@ def build_query_plan(
     client = get_openai_client()
     
     system_prompt = (
-        "You are a research query planning assistant for academic literature search.\n\n"
-        "Your job is to transform the user's research description into a structured search plan. "
-        "You must not write a literature review. You must not invent paper titles, author names, "
-        "dataset names, or method names unless they are explicitly present in the provided context "
-        "or are widely known generic terms.\n\n"
-        "You must preserve the original user intent and avoid query drift. Always keep the user's "
-        "original query as one search path. Generate diverse query variants that cover different "
-        "facets of the intent.\n\n"
-        "Return only valid JSON. Do not use markdown fences. Do not include explanations outside JSON."
+        "You are a conservative academic search query planner.\n"
+        "Do not invent datasets, methods, authors, or benchmark names unless they appear in the "
+        "user query, topic description, clarifying answers, or provided paper profile.\n"
+        "Always preserve the original user query as the first query variant in query_variants.\n"
+        "Generate multiple focused query variants; avoid vague queries like 'AI research'.\n"
+        "If uncertain, add clarifying_questions instead of inventing specificity.\n"
+        "Return exactly one valid JSON object. No markdown fences. No text outside JSON."
     )
     
     clarifying_answers_json = json.dumps(clarifying_answers or {}, ensure_ascii=False)
     relation_types_json = json.dumps(relation_types or [], ensure_ascii=False)
     
+    paper_block = ""
+    if paper_profile_json and paper_profile_json.strip() not in ("", "{}"):
+        paper_block = (
+            f"CURRENT PAPER PROFILE (JSON):\n{paper_profile_json}\n\n"
+            "When this profile is present, generate variants explicitly tied to the paper. "
+            "Respect relation types for same_problem, same_method, same_dataset, improve_limitation, "
+            "compare_baseline, survey_background, recent_extensions, opposite_or_contrastive.\n\n"
+        )
+
     user_prompt = (
+        f"Search mode: {search_mode}\n\n"
         f"Topic title: {topic_title}\n\n"
         f"Topic description: {topic_description}\n\n"
         f"User research description / search query: {original_query}\n\n"
+        f"{paper_block}"
         f"User clarifying answers, if any:\n{clarifying_answers_json}\n\n"
         f"Requested relation types:\n{relation_types_json}\n\n"
         f"Produce a JSON object with this exact schema:\n"
@@ -249,7 +275,8 @@ def build_query_plan(
         f'    "key_terms": ["term1", "term2"],\n'
         f'    "facets": [{{"name": "facet1", "importance": 0.8, "keywords": ["kw1"]}}]\n'
         f'  }},\n'
-        f'  "clarifying_questions": [{{"id": "q1", "question": "text", "required": false}}],\n'
+        f'  "clarifying_questions": [{{"id": "q1", "question": "text", "reason": "", "options": [], '
+        f'"required": false, "expected_answer_type": "free_text"}}],\n'
         f'  "query_variants": [{{"query": "search query", "type": "expanded", "priority": 0.9, "rationale": "why", "avoid": []}}],\n'
         f'  "confidence": 0.8,\n'
         f'  "warnings": []\n'
@@ -284,9 +311,9 @@ def build_query_plan(
         content = content.strip()
     
     try:
-        plan_dict = json.loads(content)
+        plan_dict = parse_json_object(content)
         return plan_dict
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, ValueError) as e:
         # Fallback if JSON parsing fails
         return {
             "plan_id": "fallback-parse-error",
@@ -335,9 +362,9 @@ def extract_paper_profile(
 
     client = get_openai_client()
     
-    # Truncate PDF text for LLM processing
-    MAX_CHARS_FOR_PROFILE = 60_000
-    pdf_text_truncated = pdf_text[:MAX_CHARS_FOR_PROFILE]
+    pdf_text_truncated = build_llm_paper_context(pdf_text, max_chars=30000)
+    if not pdf_text_truncated or len(pdf_text_truncated.strip()) < 80:
+        pdf_text_truncated = (pdf_text or "")[:30000]
     
     system_prompt = (
         "You are an academic paper analysis assistant.\n\n"
@@ -364,7 +391,14 @@ def extract_paper_profile(
         f'  "baselines": [],\n'
         f'  "limitations": [],\n'
         f'  "key_terms": [],\n'
-        f'  "search_intent_suggestions": []\n'
+        f'  "contributions": [],\n'
+        f'  "future_work": [],\n'
+        f'  "related_work_seeds": [],\n'
+        f'  "search_intent_suggestions": [],\n'
+        f'  "domain": "",\n'
+        f'  "metrics": [],\n'
+        f'  "abstract_summary": "",\n'
+        f'  "confidence": 0.0\n'
         f'}}\n\n'
         f"Rules:\n"
         f"- Extract title from the paper (from the PDF).\n"
@@ -395,9 +429,8 @@ def extract_paper_profile(
         content = content.strip()
     
     try:
-        profile_dict = json.loads(content)
-        return profile_dict
-    except json.JSONDecodeError:
+        return parse_json_object(content)
+    except (json.JSONDecodeError, ValueError):
         return {
             "title": filename,
             "abstract": "",
