@@ -806,9 +806,12 @@ export default function App() {
         ...item,
       });
       setNoticeWithToast("Paper saved to reading list");
-await refreshReadingList();
+      await refreshReadingList();
     } catch (e) {
       setErrorWithToast(e.message);
+    } finally {
+      setIsLoading(false);
+      setLoadingMessage("");
     }
   }
 
@@ -1145,43 +1148,52 @@ await refreshReadingList();
                   </div>
 
                   <div style={{ marginBottom: "1rem", display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center" }}>
-                    <label style={{ color: "#607473", fontSize: "13px" }}>Search mode</label>
+                    <label style={{ color: "#607473", fontSize: "13px", fontWeight: "500" }}>Search mode:</label>
                     <select
                       className="field"
-                      style={{ maxWidth: "220px" }}
+                      style={{ 
+                        maxWidth: "200px", 
+                        padding: "8px 12px", 
+                        fontSize: "14px",
+                        border: "1px solid #d1d5db",
+                        borderRadius: "6px",
+                        background: "#fff",
+                        color: "#183f3e",
+                        fontWeight: "500"
+                      }}
                       value={searchMode}
                       onChange={(e) => setSearchMode(e.target.value)}
                     >
                       <option value="simple_live">Simple live</option>
                       <option value="llm_text">LLM text (multi-query)</option>
                       <option value="paper_aware">Paper-aware (needs PDF)</option>
-                      <option value="hybrid">Hybrid (live + index, optional PDF)</option>
+                      <option value="hybrid">Hybrid (live + index)</option>
                     </select>
                     {(searchMode === "paper_aware" || searchMode === "hybrid") && (
-                      <label style={{ fontSize: "13px", color: "#607473" }}>
-                        {searchMode === "hybrid" ? "Optional PDF context" : "PDF"}{" "}
-                        <input type="file" accept=".pdf" onChange={handlePaperUpload} />
-                        {uploadedPaperName ? ` — ${uploadedPaperName} (#${paperContextId})` : ""}
+                      <label style={{ fontSize: "13px", color: "#183f3e", background: "#f0f4f4", padding: "4px 10px", borderRadius: "6px" }}>
+                        {searchMode === "hybrid" ? "Optional" : "PDF"}{" "}
+                        <input type="file" accept=".pdf" onChange={handlePaperUpload} style={{ fontSize: "12px" }} />
+                        {uploadedPaperName ? ` — ${uploadedPaperName}` : ""}
                       </label>
                     )}
                     {paperContextId ? (
                       <button
                         type="button"
-                        className="button button-secondary"
-                        style={{ fontSize: "12px", padding: "0.35rem 0.6rem" }}
+                        className="button button-small"
+                        style={{ background: "#e8e8e8", color: "#333", fontSize: "12px" }}
                         onClick={() => {
                           setPaperContextId(null);
                           setUploadedPaperName("");
                         }}
                       >
-                        Clear uploaded PDF
+                        Clear PDF
                       </button>
                     ) : null}
                   </div>
 
                   {(searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)) && (
-                    <div style={{ marginBottom: "1rem", fontSize: "13px", color: "#607473" }}>
-                      <span style={{ display: "block", marginBottom: "6px" }}>Relation focus</span>
+                    <div style={{ marginBottom: "1rem", fontSize: "13px", color: "#183f3e" }}>
+                      <span style={{ display: "block", marginBottom: "8px", fontWeight: "500" }}>Relation focus:</span>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
                         {[
                           ["same_problem", "Same problem"],
@@ -1193,7 +1205,17 @@ await refreshReadingList();
                           ["recent_extensions", "Recent work"],
                           ["opposite_or_contrastive", "Contrastive"],
                         ].map(([id, label]) => (
-                          <label key={id} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          <label key={id} style={{ 
+                            display: "inline-flex", 
+                            alignItems: "center", 
+                            gap: "4px",
+                            padding: "4px 10px",
+                            background: relationTypes.includes(id) ? "#183f3e" : "#f5f5f5",
+                            color: relationTypes.includes(id) ? "#fff" : "#333",
+                            borderRadius: "12px",
+                            cursor: "pointer",
+                            fontSize: "12px"
+                          }}>
                             <input
                               type="checkbox"
                               checked={relationTypes.includes(id)}
@@ -1202,6 +1224,7 @@ await refreshReadingList();
                                   prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
                                 );
                               }}
+                              style={{ display: "none" }}
                             />
                             {label}
                           </label>
@@ -1217,16 +1240,16 @@ await refreshReadingList();
                   )}
 
                   <div className="search-bar">
-                    <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { runSearch(); } }} placeholder="Describe the research question (AI will extract keywords automatically)" />
-                    <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
-                    <div className="search-source-pill">Semantic Scholar + arXiv</div>
+                    <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { runSearch(); } }} placeholder="Describe the research question (AI will extract keywords automatically)" style={{ flex: 1, minWidth: "200px" }} />
+                    <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} style={{ width: "60px" }} />
                     <button
                       type="button"
                       className="button"
                       onClick={extractKeywordsFromQuery}
                       disabled={isExtractingKeywords || !query.trim()}
+                      style={{ background: "#f5f5f5", color: "#333", border: "1px solid #ddd" }}
                     >
-                      {isExtractingKeywords ? "Extracting…" : "Extract keywords"}
+                      {isExtractingKeywords ? "⏳ Extracting…" : "🔑 Extract"}
                     </button>
                     {["llm_text", "paper_aware", "hybrid"].includes(searchMode) && (
                       <button
@@ -1234,27 +1257,40 @@ await refreshReadingList();
                         className="button"
                         onClick={previewQueryPlan}
                         disabled={previewPlanLoading || (searchMode === "paper_aware" && !paperContextId)}
+                        style={{ background: "#e8f4f4", color: "#183f3e", border: "1px solid #183f3e" }}
                       >
-                        {previewPlanLoading ? "Planning…" : "Preview query plan"}
+                        {previewPlanLoading ? "⏳ Planning…" : "📋 Preview Plan"}
                       </button>
                     )}
-                    <button className="button button-primary" onClick={runSearch} disabled={isSearching}>
-                      {isSearching ? "Searching..." : "Search"}
+                    <button className="button button-primary" onClick={runSearch} disabled={isSearching} style={{ padding: "10px 20px", fontWeight: "600" }}>
+                      {isSearching ? "⏳ Searching..." : "🔍 Search"}
                     </button>
                   </div>
                   {queryPlanPreview && ["llm_text", "paper_aware", "hybrid"].includes(searchMode) && (
                     <div
                       style={{
-                        marginTop: "0.75rem",
-                        padding: "0.75rem",
-                        backgroundColor: "rgba(24, 63, 62, 0.06)",
-                        borderRadius: "6px",
-                        border: "1px solid rgba(24, 63, 62, 0.12)",
+                        marginTop: "1rem",
+                        padding: "1rem",
+                        backgroundColor: "#fafcfc",
+                        borderRadius: "10px",
+                        border: "1px solid #dce3e3",
                         fontSize: "13px",
-                        color: "#2d3a3a",
+                        color: "#183f3e",
+                        boxShadow: "0 2px 8px rgba(24,63,62,0.08)"
                       }}
                     >
-                      <div style={{ fontWeight: 600, marginBottom: "6px" }}>Query plan</div>
+                      <div style={{ 
+                        fontWeight: 700, 
+                        marginBottom: "12px", 
+                        fontSize: "15px",
+                        paddingBottom: "8px",
+                        borderBottom: "2px solid #183f3e",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px"
+                      }}>
+                        📋 Query Plan
+                      </div>
                       <div style={{ marginBottom: "6px" }}>
                         <strong>Goal:</strong> {queryPlanPreview.research_intent?.primary_goal}
                       </div>
@@ -1535,7 +1571,36 @@ onClick={() => setSelectedTopicId(topic.id)}
                   ) : (
                     <div className="review-box">
                       {selectedTopic?.review || reviewText ? (
-                        <pre style={{ whiteSpace: "pre-wrap", fontSize: "0.85rem" }}>{selectedTopic?.review || reviewText}</pre>
+                        <div className="review-content" style={{ 
+                          whiteSpace: "pre-wrap", 
+                          fontSize: "14px", 
+                          lineHeight: "1.8", 
+                          color: "#183f3e", 
+                          fontFamily: "IBM Plex Sans, sans-serif",
+                          padding: "16px",
+                          background: "#fafcfc",
+                          borderRadius: "8px",
+                          border: "1px solid #e0e8e8"
+                        }}>
+                        {(selectedTopic?.review || reviewText).split('\n').map((line, i) => {
+                          if (line.startsWith('# ')) {
+                            return <h1 key={i} style={{ fontSize: "22px", fontWeight: "700", color: "#183f3e", borderBottom: "2px solid #183f3e", paddingBottom: "8px", margin: "16px 0 12px 0" }}>{line.slice(2)}</h1>;
+                          }
+                          if (line.startsWith('## ')) {
+                            return <h2 key={i} style={{ fontSize: "18px", fontWeight: "600", color: "#24494b", background: "rgba(24,63,62,0.08)", padding: "10px 12px", borderRadius: "6px", borderLeft: "4px solid #183f3e", margin: "14px 0 10px 0" }}>{line.slice(3)}</h2>;
+                          }
+                          if (line.startsWith('### ')) {
+                            return <h3 key={i} style={{ fontSize: "16px", fontWeight: "600", color: "#2d5250", margin: "12px 0 8px 0" }}>{line.slice(4)}</h3>;
+                          }
+                          if (line.startsWith('- ') || line.startsWith('* ')) {
+                            return <li key={i} style={{ marginLeft: "20px", marginBottom: "4px" }}>{line.slice(2)}</li>;
+                          }
+                          if (line.trim() === '') {
+                            return <br key={i} />;
+                          }
+                          return <p key={i} style={{ margin: "8px 0" }}>{line}</p>;
+                        })}
+                      </div>
                       ) : (
                         <p>Generate a review from the current topic's saved papers, or click "Write Manual" to write your own.</p>
                       )}

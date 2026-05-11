@@ -660,7 +660,7 @@ def search_topic(
 
     db.commit()
 
-    # rebuild_user_profile(db, current_user.id, topic.id)  # TEMP disabled
+    # rebuild_user_profile(db, current_user.id, topic.id)  # DISABLED - DB issue
     db.commit()
 
     topic_profile = get_topic_profile(db, topic.id, current_user.id) if payload.use_personalization else {"keywords": {}, "embedding": []}
@@ -995,7 +995,7 @@ def save_to_reading_list(
     )
 
     db.commit()
-    # rebuild_user_profile(db, current_user.id, payload.topic_id)  # TEMP disabled
+    # rebuild_user_profile(db, current_user.id, payload.topic_id)  # DISABLED - DB issue
     db.commit()
     db.refresh(item)
     db.refresh(paper)
@@ -1105,7 +1105,7 @@ def add_annotation(
         event_type="annotation",
     )
     db.commit()
-    # rebuild_user_profile(db, current_user.id, item.topic_id)  # TEMP disabled
+    # rebuild_user_profile(db, current_user.id, item.topic_id)  # DISABLED - DB issue
     db.commit()
     db.refresh(ann)
     return AnnotationResponse(id=ann.id, note=ann.note, created_at=ann.created_at)
