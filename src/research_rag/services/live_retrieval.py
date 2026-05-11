@@ -90,6 +90,10 @@ def _collect_candidates(query: str, topic_description: str, source_limit: int) -
     return _dedup_candidates(papers)
 
 
+def _live_raw_cache_token(cache_query: str, top_k: int, candidate_limit: int) -> str:
+    return f"{cache_query}\x1fraw_v1\x1ftop_k={top_k}\x1fcand_lim={candidate_limit}"
+
+
 def live_rag_search(
     query: str,
     topic_description: str = "",
@@ -102,87 +106,98 @@ def live_rag_search(
     """Search fresh papers from Semantic Scholar and arXiv using chunk ranking."""
 
     cache_query = _build_candidate_query(query, topic_description)
-    cached = get_cached_live_search_results(cache_query, user_id, topic_id)
-    if cached is not None:
-        logger.debug(f"Live search cache hit for: {query[:50]}...")
-        return cached[:top_k]
-
     candidate_limit = source_limit or max(top_k * 4, 20)
-    candidates = _collect_candidates(query, topic_description, candidate_limit)
-    if not candidates:
-        return []
+    raw_cache_token = _live_raw_cache_token(cache_query, top_k, candidate_limit)
+    raw_cached = get_cached_live_search_results(raw_cache_token, None, None)
+    if raw_cached is not None:
+        ranked = [{**item} for item in raw_cached]
+        logger.debug("Live search raw cache hit for: %s...", query[:50])
+    else:
+        candidates = _collect_candidates(query, topic_description, candidate_limit)
+        if not candidates:
+            return []
+        try:
+            query_embedding = get_cached_query_embedding(query)
+            if query_embedding is None:
+                query_embedding = embed_text(query)
 
-    try:
-        query_embedding = get_cached_query_embedding(query)
-        if query_embedding is None:
-            query_embedding = embed_text(query)
+            chunk_texts: list[str] = []
+            chunk_index: list[tuple[int, str]] = []
+            paper_chunks: dict[int, list[str]] = defaultdict(list)
 
-        chunk_texts: list[str] = []
-        chunk_index: list[tuple[int, str]] = []
-        paper_chunks: dict[int, list[str]] = defaultdict(list)
+            for paper_index, paper in enumerate(candidates):
+                text_parts = [paper.get("title", ""), paper.get("abstract", "")]
+                chunks = _chunk_text("\n\n".join(part for part in text_parts if part.strip()))
+                if not chunks:
+                    continue
+                for chunk in chunks:
+                    chunk_texts.append(chunk)
+                    chunk_index.append((paper_index, chunk))
 
-        for paper_index, paper in enumerate(candidates):
-            text_parts = [paper.get("title", ""), paper.get("abstract", "")]
-            chunks = _chunk_text("\n\n".join(part for part in text_parts if part.strip()))
-            if not chunks:
-                continue
-            for chunk in chunks:
-                chunk_texts.append(chunk)
-                chunk_index.append((paper_index, chunk))
+            if not chunk_texts:
+                return []
 
-        if not chunk_texts:
+            chunk_embeddings = embed_texts(chunk_texts)
+            best_by_paper: dict[int, dict] = {}
+
+            for (paper_index, chunk_text), chunk_embedding in zip(chunk_index, chunk_embeddings):
+                score = _cosine_similarity(query_embedding, chunk_embedding)
+                current = best_by_paper.get(paper_index)
+                if current is None or score > current["relevance_score"]:
+                    best_by_paper[paper_index] = {
+                        "relevance_score": score,
+                        "matched_chunk": chunk_text,
+                    }
+                paper_chunks[paper_index].append(chunk_text)
+
+            ranked: list[dict] = []
+            for paper_index, paper in enumerate(candidates):
+                best_match = best_by_paper.get(paper_index)
+                if not best_match:
+                    continue
+
+                result = dict(paper)
+                result["relevance_score"] = float(best_match["relevance_score"])
+                result["matched_chunk"] = best_match["matched_chunk"]
+                result["matched_chunk_count"] = len(paper_chunks.get(paper_index, []))
+                ranked.append(result)
+
+        except Exception as exc:
+            logger.error(f"Live chunk ranking failed: {exc}")
             return []
 
-        chunk_embeddings = embed_texts(chunk_texts)
-        best_by_paper: dict[int, dict] = {}
-
-        for (paper_index, chunk_text), chunk_embedding in zip(chunk_index, chunk_embeddings):
-            score = _cosine_similarity(query_embedding, chunk_embedding)
-            current = best_by_paper.get(paper_index)
-            if current is None or score > current["relevance_score"]:
-                best_by_paper[paper_index] = {
-                    "relevance_score": score,
-                    "matched_chunk": chunk_text,
-                }
-            paper_chunks[paper_index].append(chunk_text)
-
-        ranked: list[dict] = []
-        for paper_index, paper in enumerate(candidates):
-            best_match = best_by_paper.get(paper_index)
-            if not best_match:
-                continue
-
-            result = dict(paper)
-            result["relevance_score"] = float(best_match["relevance_score"])
-            result["matched_chunk"] = best_match["matched_chunk"]
-            result["matched_chunk_count"] = len(paper_chunks.get(paper_index, []))
-            ranked.append(result)
-
-    except Exception as exc:
-        logger.error(f"Live chunk ranking failed: {exc}")
-        return []
+        ranked.sort(key=lambda item: item.get("relevance_score", 0.0), reverse=True)
+        ranked = ranked[:top_k]
+        cache_live_search_results(
+            raw_cache_token,
+            None,
+            None,
+            [{**item} for item in ranked],
+            ttl_seconds=900,
+        )
+        logger.info(
+            "Live search '%s...' stored raw ranking (%s papers, cand_limit=%s)",
+            query[:50],
+            len(ranked),
+            candidate_limit,
+        )
 
     if topic_profile and ranked:
         ranked = personalize_ranked_results(
-            ranked, 
+            ranked,
             topic_profile,
-            ai_extracted_keywords=topic_profile.get("ai_extracted_keywords", [])
+            ai_extracted_keywords=topic_profile.get("ai_extracted_keywords", []),
         )
 
     ranked.sort(key=lambda item: item.get("relevance_score", 0.0), reverse=True)
-    results = ranked[:top_k]
-
-    if results:
-        cache_live_search_results(cache_query, user_id, topic_id, results, ttl_seconds=900)
-
-    logger.info(f"Live search '{query[:50]}...' returned {len(results)} results from {len(candidates)} candidates")
-    return results
+    return ranked[:top_k]
 
 
 def live_candidate_search(
     query: str,
     topic_description: str = "",
     source_limit: int = 20,
+    append_topic_description: bool = True,
 ) -> list[dict]:
     """
     Fetch candidates from Semantic Scholar and arXiv using a supplied query string.
@@ -194,11 +209,13 @@ def live_candidate_search(
         query: Search query string
         topic_description: Optional topic context to append to query
         source_limit: Max candidates per source
-    
+        append_topic_description: When False, use query only for external search (LLM variants)
+
     Returns:
         List of candidate papers with relevance scores
     """
-    candidates = _collect_candidates(query, topic_description, source_limit)
+    td = topic_description if append_topic_description else ""
+    candidates = _collect_candidates(query, td, source_limit)
     if not candidates:
         return []
     
