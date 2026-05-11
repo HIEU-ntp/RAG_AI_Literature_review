@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 
 SearchMode = Literal["simple_live", "llm_text", "paper_aware", "hybrid"]
@@ -82,9 +82,13 @@ class SearchRequest(BaseModel):
     ai_extracted_keywords: list[str] = Field(default_factory=list, description="AI extracted keywords from the query")
     paper_context_id: int | None = Field(default=None, description="Paper context ID for paper_aware mode")
     relation_types: list[RelationType] = Field(default_factory=list, description="Requested relation types for paper_aware mode")
-    clarifying_answers: dict[str, str] = Field(default_factory=dict, description="Answers to clarifying questions")
+    clarifying_answers: dict[str, Any] = Field(default_factory=dict, description="Answers to clarifying questions")
     max_candidates_per_query: int = Field(default=20, ge=5, le=50, description="Max candidates per query variant")
     max_query_variants: int = Field(default=8, ge=1, le=15, description="Max LLM-generated query variants")
+    query_plan_override: dict[str, Any] | None = Field(
+        default=None,
+        description="Client-approved QueryPlan JSON; skips LLM replanning when set",
+    )
 
     @field_validator("query")
     @classmethod
@@ -257,9 +261,15 @@ class QueryPlan(BaseModel):
     plan_id: str = Field(min_length=1)
     research_intent: ResearchIntent
     clarifying_questions: list[ClarifyingQuestion] = Field(default_factory=list)
-    query_variants: list[QueryVariant]
+    query_variants: list[QueryVariant] = Field(default_factory=list)
     confidence: float = Field(default=0.8, ge=0.0, le=1.0)
     warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def query_variants_nonempty(self) -> QueryPlan:
+        if not self.query_variants:
+            raise ValueError("QueryPlan must contain at least one query variant.")
+        return self
 
 
 class QueryPlanRequest(BaseModel):
@@ -267,7 +277,7 @@ class QueryPlanRequest(BaseModel):
     original_query: str = Field(min_length=1)
     search_mode: SearchMode = Field(default="llm_text")
     paper_context_id: int | None = None
-    clarifying_answers: dict[str, str] = Field(default_factory=dict)
+    clarifying_answers: dict[str, Any] = Field(default_factory=dict)
     relation_types: list[RelationType] = Field(default_factory=list)
     max_query_variants: int = Field(default=8, ge=1, le=15)
 
