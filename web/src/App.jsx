@@ -35,6 +35,27 @@ async function api(path, method = "GET", token = "", body, params) {
   return data;
 }
 
+const WEIGHT_TO_SCORE_FIELD = {
+  base: "base_score",
+  embedding: "embedding_score",
+  keyword: "keyword_score",
+  ai_keyword: "ai_keyword_score",
+  original: "original_query_score",
+  expanded: "expanded_query_score",
+  facet: "facet_coverage_score",
+  topic: "topic_profile_score",
+  recency: "recency_score",
+  paper: "paper_profile_score",
+  relation: "relation_score",
+};
+
+function formatScoreFormula(weights) {
+  if (!weights || typeof weights !== "object" || Object.keys(weights).length === 0) return null;
+  return Object.entries(weights)
+    .map(([name, w]) => `${(Number(w) * 100).toFixed(0)}% × ${name}`)
+    .join(" + ");
+}
+
 export default function App() {
   const { user, loading: authLoading, getToken, logout: firebaseLogout } = useAuth();
   const [token, setToken] = useState("");
@@ -91,6 +112,8 @@ export default function App() {
   ]);
   const [clarifyingAnswers, setClarifyingAnswers] = useState({});
   const [lastSearchMeta, setLastSearchMeta] = useState(null);
+  const [queryPlanPreview, setQueryPlanPreview] = useState(null);
+  const [previewPlanLoading, setPreviewPlanLoading] = useState(false);
 
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
@@ -393,8 +416,8 @@ export default function App() {
 
   async function runSearch() {
     if (!query.trim() || !token) return;
-    if ((searchMode === "paper_aware" || searchMode === "hybrid") && !paperContextId) {
-      setError("Upload a PDF first for paper-aware or hybrid search.");
+    if (searchMode === "paper_aware" && !paperContextId) {
+      setError("Upload a PDF first for paper-aware search.");
       return;
     }
     
@@ -430,7 +453,10 @@ export default function App() {
         ai_extracted_keywords: extractedKeywords,
         paper_context_id:
           searchMode === "paper_aware" || searchMode === "hybrid" ? paperContextId : null,
-        relation_types: searchMode === "paper_aware" ? relationTypes : [],
+        relation_types:
+          searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
+            ? relationTypes
+            : [],
         clarifying_answers: clarifyingAnswers,
         max_query_variants: 8,
         max_candidates_per_query: 20,
@@ -451,6 +477,42 @@ export default function App() {
       setIsSearching(false);
       setIsLoading(false);
       setLoadingMessage("");
+    }
+  }
+
+  async function previewQueryPlan() {
+    if (!query.trim() || !token || !selectedTopicId) return;
+    if (searchMode === "paper_aware" && !paperContextId) {
+      setError("Upload a PDF first to preview a paper-aware query plan.");
+      return;
+    }
+    setPreviewPlanLoading(true);
+    setError("");
+    try {
+      const mode =
+        searchMode === "simple_live" ? "llm_text" : searchMode === "live" ? "simple_live" : searchMode;
+      const data = await api("/query-plan", "POST", token, {
+        topic_id: selectedTopicId,
+        original_query: query,
+        search_mode: mode,
+        paper_context_id:
+          searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
+            ? paperContextId
+            : null,
+        relation_types:
+          searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
+            ? relationTypes
+            : [],
+        clarifying_answers: clarifyingAnswers,
+        max_query_variants: 8,
+      });
+      setQueryPlanPreview(data.plan || null);
+      setNotice("Query plan preview updated.");
+    } catch (e) {
+      setError(e.message);
+      setQueryPlanPreview(null);
+    } finally {
+      setPreviewPlanLoading(false);
     }
   }
 
@@ -824,13 +886,7 @@ export default function App() {
                       className="field"
                       style={{ maxWidth: "220px" }}
                       value={searchMode}
-                      onChange={(e) => {
-                        setSearchMode(e.target.value);
-                        if (e.target.value !== "paper_aware" && e.target.value !== "hybrid") {
-                          setPaperContextId(null);
-                          setUploadedPaperName("");
-                        }
-                      }}
+                      onChange={(e) => setSearchMode(e.target.value)}
                     >
                       <option value="simple_live">Simple live</option>
                       <option value="llm_text">LLM text (multi-query)</option>
@@ -844,9 +900,22 @@ export default function App() {
                         {uploadedPaperName ? ` — ${uploadedPaperName} (#${paperContextId})` : ""}
                       </label>
                     )}
+                    {paperContextId ? (
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        style={{ fontSize: "12px", padding: "0.35rem 0.6rem" }}
+                        onClick={() => {
+                          setPaperContextId(null);
+                          setUploadedPaperName("");
+                        }}
+                      >
+                        Clear uploaded PDF
+                      </button>
+                    ) : null}
                   </div>
 
-                  {searchMode === "paper_aware" && (
+                  {(searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)) && (
                     <div style={{ marginBottom: "1rem", fontSize: "13px", color: "#607473" }}>
                       <span style={{ display: "block", marginBottom: "6px" }}>Relation focus</span>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
@@ -887,10 +956,63 @@ export default function App() {
                     <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { runSearch(); } }} placeholder="Describe the research question (AI will extract keywords automatically)" />
                     <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} />
                     <div className="search-source-pill">Semantic Scholar + arXiv</div>
+                    {["llm_text", "paper_aware", "hybrid"].includes(searchMode) && (
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={previewQueryPlan}
+                        disabled={previewPlanLoading || (searchMode === "paper_aware" && !paperContextId)}
+                      >
+                        {previewPlanLoading ? "Planning…" : "Preview query plan"}
+                      </button>
+                    )}
                     <button className="button button-primary" onClick={runSearch} disabled={isSearching}>
                       {isSearching ? "Searching..." : "Search"}
                     </button>
                   </div>
+                  {queryPlanPreview && ["llm_text", "paper_aware", "hybrid"].includes(searchMode) && (
+                    <div
+                      style={{
+                        marginTop: "0.75rem",
+                        padding: "0.75rem",
+                        backgroundColor: "rgba(24, 63, 62, 0.06)",
+                        borderRadius: "6px",
+                        border: "1px solid rgba(24, 63, 62, 0.12)",
+                        fontSize: "13px",
+                        color: "#2d3a3a",
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, marginBottom: "6px" }}>Query plan</div>
+                      <div style={{ marginBottom: "6px" }}>
+                        <strong>Goal:</strong> {queryPlanPreview.research_intent?.primary_goal}
+                      </div>
+                      {(queryPlanPreview.clarifying_questions || []).length > 0 && (
+                        <div style={{ marginTop: "0.5rem" }}>
+                          <div style={{ fontWeight: 600, marginBottom: "6px" }}>Clarifying questions</div>
+                          {(queryPlanPreview.clarifying_questions || []).map((q) => (
+                            <div key={q.id} style={{ marginBottom: "0.5rem" }}>
+                              <div>{q.question}</div>
+                              <input
+                                className="field"
+                                style={{ marginTop: "4px", width: "100%", maxWidth: "480px" }}
+                                value={clarifyingAnswers[q.id] || ""}
+                                onChange={(e) =>
+                                  setClarifyingAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                                }
+                                placeholder="Your answer (optional)"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div style={{ marginTop: "0.5rem", color: "#607473" }}>
+                        {(queryPlanPreview.query_variants || []).length} query variants · confidence{" "}
+                        {typeof queryPlanPreview.confidence === "number"
+                          ? queryPlanPreview.confidence.toFixed(2)
+                          : "—"}
+                      </div>
+                    </div>
+                  )}
                   {aiExtractedKeywords.length > 0 && (
                     <div style={{ marginTop: "0.75rem", padding: "0.75rem", backgroundColor: "rgba(24, 63, 62, 0.08)", borderRadius: "6px", border: "1px solid rgba(24, 63, 62, 0.12)" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem" }}>
@@ -936,6 +1058,34 @@ export default function App() {
                   <h2>Relevant papers</h2>
                 </div>
               </div>
+              {lastSearchMeta?.query_plan && (
+                <div
+                  className="card"
+                  style={{
+                    marginBottom: "1rem",
+                    padding: "1rem",
+                    backgroundColor: "rgba(24, 63, 62, 0.06)",
+                    borderRadius: "8px",
+                    border: "1px solid rgba(24, 63, 62, 0.12)",
+                  }}
+                >
+                  <h3 style={{ marginTop: 0, fontSize: "1rem" }}>Search query plan used</h3>
+                  <p style={{ margin: "0.35rem 0", fontSize: "13px" }}>
+                    <b>Mode:</b> {lastSearchMeta.search_mode}
+                  </p>
+                  <p style={{ margin: "0.35rem 0", fontSize: "13px" }}>
+                    <b>Goal:</b> {lastSearchMeta.query_plan.research_intent?.primary_goal}
+                  </p>
+                  <h4 style={{ fontSize: "0.9rem", marginBottom: "0.35rem" }}>Query variants</h4>
+                  <ul style={{ margin: 0, paddingLeft: "1.2rem", fontSize: "13px" }}>
+                    {(lastSearchMeta.query_plan.query_variants || []).map((v, i) => (
+                      <li key={i} style={{ marginBottom: "0.25rem" }}>
+                        <b>{v.type}</b>: {v.query}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div className="results-grid">
                 {results.length === 0 ? (
                   <div className="empty-state">No results yet.</div>
@@ -1174,6 +1324,14 @@ export default function App() {
 
               {["llm_text", "paper_aware", "hybrid"].includes(selectedScoreItem.score_breakdown?.mode) ? (
                 <div style={{ marginTop: "1rem" }}>
+                  {formatScoreFormula(selectedScoreItem.score_breakdown?.weights) && (
+                    <div style={{ marginBottom: "1rem", padding: "0.75rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
+                      <h4 style={{ marginTop: 0, marginBottom: "0.35rem" }}>Formula</h4>
+                      <code style={{ fontSize: "0.85rem", wordBreak: "break-word" }}>
+                        {formatScoreFormula(selectedScoreItem.score_breakdown?.weights)}
+                      </code>
+                    </div>
+                  )}
                   <h4>Components (0–100 scale)</h4>
                   <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
                     <thead>
@@ -1214,13 +1372,14 @@ export default function App() {
               ) : (
                 <>
                   <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#f5f5f5", borderRadius: "4px" }}>
-                    <h4 style={{ marginTop: 0 }}>Calculation Formula:</h4>
-                    <code style={{ display: "block", marginTop: "0.5rem", fontSize: "0.9rem" }}>
-                      final_score = 0.65 × base_score + 0.20 × embedding_score + 0.15 × keyword_score
+                    <h4 style={{ marginTop: 0 }}>Calculation formula</h4>
+                    <code style={{ display: "block", marginTop: "0.5rem", fontSize: "0.9rem", wordBreak: "break-word" }}>
+                      {formatScoreFormula(selectedScoreItem.score_breakdown?.weights) ||
+                        "40% × base + 15% × embedding + 10% × keyword + 35% × ai_keyword"}
                     </code>
                   </div>
                   <div style={{ marginTop: "1rem" }}>
-                    <h4>Score Components:</h4>
+                    <h4>Score components</h4>
                     <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
                       <thead>
                         <tr style={{ borderBottom: "2px solid #ddd" }}>
@@ -1231,30 +1390,27 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        <tr style={{ borderBottom: "1px solid #eee" }}>
-                          <td style={{ padding: "0.5rem" }}>Base Score</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.base_score || 0}</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>40%</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.base_score || 0) * 0.4).toFixed(2)}</td>
-                        </tr>
-                        <tr style={{ borderBottom: "1px solid #eee" }}>
-                          <td style={{ padding: "0.5rem" }}>Embedding Score</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.embedding_score || 0}</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>15%</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.embedding_score || 0) * 0.15).toFixed(2)}</td>
-                        </tr>
-                        <tr style={{ borderBottom: "1px solid #eee" }}>
-                          <td style={{ padding: "0.5rem" }}>Keyword Score</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.keyword_score || 0}</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>10%</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.keyword_score || 0) * 0.1).toFixed(2)}</td>
-                        </tr>
-                        <tr style={{ borderBottom: "1px solid #eee" }}>
-                          <td style={{ padding: "0.5rem" }}>AI Keyword Score</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{selectedScoreItem.score_breakdown?.ai_keyword_score || 0}</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>35%</td>
-                          <td style={{ textAlign: "right", padding: "0.5rem" }}>{((selectedScoreItem.score_breakdown?.ai_keyword_score || 0) * 0.35).toFixed(2)}</td>
-                        </tr>
+                        {(() => {
+                          const bd = selectedScoreItem.score_breakdown || {};
+                          const w =
+                            bd.weights && Object.keys(bd.weights).length > 0
+                              ? bd.weights
+                              : { base: 0.4, embedding: 0.15, keyword: 0.1, ai_keyword: 0.35 };
+                          return Object.entries(w).map(([key, weight]) => {
+                            const field = WEIGHT_TO_SCORE_FIELD[key];
+                            const val = field ? Number(bd[field] ?? 0) : 0;
+                            const pct = Number(weight) * 100;
+                            const contrib = val * Number(weight);
+                            return (
+                              <tr key={key} style={{ borderBottom: "1px solid #eee" }}>
+                                <td style={{ padding: "0.5rem" }}>{key}</td>
+                                <td style={{ textAlign: "right", padding: "0.5rem" }}>{val.toFixed(2)}</td>
+                                <td style={{ textAlign: "right", padding: "0.5rem" }}>{pct.toFixed(0)}%</td>
+                                <td style={{ textAlign: "right", padding: "0.5rem" }}>{contrib.toFixed(2)}</td>
+                              </tr>
+                            );
+                          });
+                        })()}
                         <tr style={{ fontWeight: "bold", borderTop: "2px solid #ddd" }}>
                           <td style={{ padding: "0.5rem" }}>Total</td>
                           <td style={{ textAlign: "right", padding: "0.5rem" }}>-</td>
