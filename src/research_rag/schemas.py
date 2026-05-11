@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 SearchMode = Literal["simple_live", "llm_text", "paper_aware", "hybrid"]
@@ -71,7 +73,7 @@ class AnnotationKeywordsResponse(BaseModel):
 
 class SearchRequest(BaseModel):
     topic_id: int
-    query: str = Field(min_length=5)
+    query: str = Field(min_length=1)
     top_k: int = Field(default=10, ge=1, le=50)
     search_mode: SearchMode = Field(default="simple_live")
     use_personalization: bool = Field(default=True, description="Whether to apply user profile personalization")
@@ -82,6 +84,22 @@ class SearchRequest(BaseModel):
     relation_types: list[RelationType] = Field(default_factory=list, description="Requested relation types for paper_aware mode")
     clarifying_answers: dict[str, str] = Field(default_factory=dict, description="Answers to clarifying questions")
     max_candidates_per_query: int = Field(default=20, ge=5, le=50, description="Max candidates per query variant")
+    max_query_variants: int = Field(default=8, ge=1, le=15, description="Max LLM-generated query variants")
+
+    @field_validator("query")
+    @classmethod
+    def query_not_blank(cls, v: str) -> str:
+        s = (v or "").strip()
+        if not s:
+            raise ValueError("Query cannot be blank.")
+        return s
+
+    @field_validator("search_mode", mode="before")
+    @classmethod
+    def coerce_legacy_search_mode(cls, v):
+        if v == "live":
+            return "simple_live"
+        return v
 
 
 class UserProfileResponse(BaseModel):
@@ -90,6 +108,7 @@ class UserProfileResponse(BaseModel):
 
 
 class ScoreBreakdown(BaseModel):
+    mode: str = ""
     base_score: float = 0.0
     embedding_score: float = 0.0
     topic_profile_score: float = 0.0
@@ -101,6 +120,7 @@ class ScoreBreakdown(BaseModel):
     paper_profile_score: float = 0.0
     relation_score: float = 0.0
     recency_score: float = 0.0
+    final_score: float = 0.0
     weights: dict[str, float] = {}
     matched_facets: list[str] = Field(default_factory=list)
 
@@ -115,16 +135,20 @@ class PaperResult(BaseModel):
     url: str
     venue: str
     relevance_score: float
-    relevance_summary: str = ""  # Optional, computed on-demand in save endpoint
-    citation_bibtex: str = ""  # Optional, computed in save endpoint
+    relevance_summary: str = ""
+    citation_bibtex: str = ""
     matched_chunk: str = ""
     matched_chunk_count: int = 0
     score_breakdown: ScoreBreakdown = ScoreBreakdown()
+    matched_query_variants: list[dict] = Field(default_factory=list)
 
 
 class SearchResponse(BaseModel):
     query: str
     results: list[PaperResult]
+    search_mode: str = "simple_live"
+    query_plan: QueryPlan | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class SaveReadingRequest(BaseModel):
@@ -196,11 +220,16 @@ class AdminUserUpdateRequest(BaseModel):
     is_active: bool | None = None
 
 
-# Query Planning Schemas
+ClarifyingAnswerType = Literal["single_choice", "multi_choice", "free_text"]
+
+
 class ClarifyingQuestion(BaseModel):
     id: str = Field(min_length=1)
-    question: str = Field(min_length=10)
+    question: str = Field(min_length=3)
+    reason: str = ""
+    options: list[str] = Field(default_factory=list)
     required: bool = Field(default=False)
+    expected_answer_type: ClarifyingAnswerType = "free_text"
 
 
 class QueryFacet(BaseModel):
@@ -210,7 +239,7 @@ class QueryFacet(BaseModel):
 
 
 class QueryVariant(BaseModel):
-    query: str = Field(min_length=2)
+    query: str = Field(min_length=1)
     type: str = Field(default="expanded")
     priority: float = Field(default=0.5, ge=0.0, le=1.0)
     rationale: str = Field(default="")
@@ -235,10 +264,18 @@ class QueryPlan(BaseModel):
 
 class QueryPlanRequest(BaseModel):
     topic_id: int
-    original_query: str = Field(min_length=5)
+    original_query: str = Field(min_length=1)
     clarifying_answers: dict[str, str] = Field(default_factory=dict)
     relation_types: list[RelationType] = Field(default_factory=list)
     max_query_variants: int = Field(default=8, ge=1, le=15)
+
+    @field_validator("original_query")
+    @classmethod
+    def strip_original_query(cls, v: str) -> str:
+        s = (v or "").strip()
+        if not s:
+            raise ValueError("original_query cannot be blank.")
+        return s
 
 
 class QueryPlanResponse(BaseModel):
@@ -248,14 +285,21 @@ class QueryPlanResponse(BaseModel):
 class PaperProfile(BaseModel):
     title: str = ""
     abstract: str = ""
+    abstract_summary: str = ""
     problem: str = ""
     task: str = ""
+    domain: str = ""
     methods: list[str] = Field(default_factory=list)
     datasets: list[str] = Field(default_factory=list)
+    metrics: list[str] = Field(default_factory=list)
     baselines: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     key_terms: list[str] = Field(default_factory=list)
+    contributions: list[str] = Field(default_factory=list)
+    future_work: list[str] = Field(default_factory=list)
+    related_work_seeds: list[str] = Field(default_factory=list)
     search_intent_suggestions: list[str] = Field(default_factory=list)
+    confidence: float = 0.0
 
 
 class PaperContextResponse(BaseModel):
