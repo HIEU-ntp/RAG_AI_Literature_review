@@ -264,11 +264,71 @@ def paper_profile_to_search_text(paper_profile: PaperProfile) -> str:
     return " ".join(p for p in parts if p).strip()
 
 
-def paper_profile_compressed_query(paper_profile: PaperProfile, max_len: int = 500) -> str:
-    base = paper_profile_to_search_text(paper_profile)
-    if not base:
-        return ""
-    return base[:max_len]
+def paper_profile_seed_queries(paper_profile: PaperProfile, max_queries: int = 3) -> list[str]:
+    queries: list[str] = []
+
+    task = (getattr(paper_profile, "task", "") or "").strip()
+    domain = (getattr(paper_profile, "domain", "") or "").strip()
+    problem = (getattr(paper_profile, "problem", "") or "").strip()
+
+    methods = [m.strip() for m in (getattr(paper_profile, "methods", []) or []) if m.strip()]
+    datasets = [d.strip() for d in (getattr(paper_profile, "datasets", []) or []) if d.strip()]
+    limitations = [l.strip() for l in (getattr(paper_profile, "limitations", []) or []) if l.strip()]
+    key_terms = [k.strip() for k in (getattr(paper_profile, "key_terms", []) or []) if k.strip()]
+
+    if task and domain:
+        queries.append(f'"{task}" "{domain}"')
+
+    if methods and task:
+        queries.append(f'"{methods[0]}" "{task}"')
+
+    if datasets and task:
+        queries.append(f'"{datasets[0]}" "{task}"')
+
+    if limitations and task:
+        short_limitation = " ".join(limitations[0].split()[:8])
+        queries.append(f'"{task}" "{short_limitation}"')
+
+    if problem and key_terms:
+        short_problem = " ".join(problem.split()[:8])
+        queries.append(f'"{short_problem}" "{key_terms[0]}"')
+
+    clean_queries: list[str] = []
+    seen: set[str] = set()
+
+    for q in queries:
+        q = " ".join(q.split()).strip()
+        if not q:
+            continue
+        if len(q.split()) > 16:
+            continue
+
+        key = q.lower()
+        if key in seen:
+            continue
+
+        seen.add(key)
+        clean_queries.append(q)
+
+    return clean_queries[:max_queries]
+
+
+def paper_profile_score_hybrid(
+    paper_text: str,
+    paper_profile: PaperProfile,
+    profile_embedding: list[float] | None,
+    candidate_embedding: list[float] | None,
+) -> float:
+    kw = paper_profile_match_score(paper_text, paper_profile)
+    if (
+        profile_embedding
+        and candidate_embedding
+        and len(profile_embedding) > 10
+        and len(candidate_embedding) > 10
+    ):
+        sem = _cosine_vec(list(profile_embedding), list(candidate_embedding))
+        return min(1.0, 0.70 * sem + 0.30 * kw)
+    return paper_profile_combined_score(paper_text, paper_profile, profile_embedding=profile_embedding)
 
 
 def _cosine_vec(a: list[float], b: list[float]) -> float:
@@ -426,6 +486,7 @@ def score_variant_components(
     paper_profile: Optional[PaperProfile] = None,
     relation_types: list[str] | None = None,
     paper_profile_embedding: list[float] | None = None,
+    candidate_embedding: list[float] | None = None,
 ) -> tuple[float, dict]:
     from ..schemas import ScoreBreakdown
 
@@ -489,8 +550,11 @@ def score_variant_components(
     use_paper = paper_profile is not None and search_mode in ("paper_aware", "hybrid")
 
     if use_paper:
-        pp_s = paper_profile_combined_score(
-            paper_text, paper_profile, profile_embedding=paper_profile_embedding
+        pp_s = paper_profile_score_hybrid(
+            paper_text,
+            paper_profile,
+            paper_profile_embedding,
+            candidate_embedding,
         )
         rel_s = compute_relation_match_score(
             paper_text, paper_profile, relation_types, paper_year=paper.get("year")
