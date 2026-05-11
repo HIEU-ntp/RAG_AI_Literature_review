@@ -1,6 +1,8 @@
 """Search Scoring Service - Mode-specific scoring formulas."""
 from __future__ import annotations
 
+import functools
+import logging
 import math
 import re
 from typing import TYPE_CHECKING, Optional
@@ -9,6 +11,15 @@ from ..schemas import PaperProfile
 
 if TYPE_CHECKING:
     from ..schemas import QueryPlan
+
+_logger = logging.getLogger(__name__)
+
+
+@functools.lru_cache(maxsize=512)
+def _cached_embed_text(text: str) -> tuple[float, ...]:
+    from ..clients.openai_client import embed_text
+
+    return tuple(embed_text((text or "")[:8000]))
 
 
 
@@ -375,19 +386,30 @@ def paper_profile_match_score(paper_text: str, paper_profile: PaperProfile) -> f
     return keyword_overlap_score(paper_text, terms[:80])
 
 
-def paper_profile_combined_score(paper_text: str, paper_profile: PaperProfile) -> float:
+def paper_profile_combined_score(
+    paper_text: str,
+    paper_profile: PaperProfile,
+    profile_embedding: list[float] | None = None,
+) -> float:
     kw = paper_profile_match_score(paper_text, paper_profile)
     pv = paper_profile_to_search_text(paper_profile).strip()
-    if len(pv) < 20:
+    doc = (paper_text or "").strip()
+    if len(pv) < 20 or len(doc) < 20:
         return kw
     try:
-        from ..clients.openai_client import embed_text
-
-        prof_vec = embed_text(pv[:8000])
-        doc_vec = embed_text((paper_text or "")[:8000])
+        if profile_embedding is not None and len(profile_embedding) > 10:
+            doc_vec = list(_cached_embed_text(doc[:8000]))
+            cos = _cosine_vec(list(profile_embedding), doc_vec)
+            return min(1.0, 0.5 * kw + 0.5 * cos)
+        prof_vec = list(_cached_embed_text(pv[:8000]))
+        doc_vec = list(_cached_embed_text(doc[:8000]))
         cos = _cosine_vec(prof_vec, doc_vec)
         return min(1.0, 0.5 * kw + 0.5 * cos)
-    except Exception:
+    except Exception as exc:
+        _logger.warning(
+            "Paper profile embedding score failed; using keyword score only: %s",
+            exc,
+        )
         return kw
 
 
@@ -403,6 +425,7 @@ def score_variant_components(
     search_mode: str,
     paper_profile: Optional[PaperProfile] = None,
     relation_types: list[str] | None = None,
+    paper_profile_embedding: list[float] | None = None,
 ) -> tuple[float, dict]:
     from ..schemas import ScoreBreakdown
 
@@ -450,7 +473,11 @@ def score_variant_components(
         tp_score = max(tp_score, keyword_overlap_score(paper_text, kws))
         emb = topic_profile.get("embedding") or []
         if emb and len(emb) > 10:
-            tp_score = max(tp_score, 0.45)
+            try:
+                doc_vec = list(_cached_embed_text(paper_text[:8000]))
+                tp_score = max(tp_score, _cosine_vec(emb, doc_vec))
+            except Exception:
+                pass
 
     key_terms = list(query_plan.research_intent.key_terms or [])
     kw_terms = key_terms + list(ai_extracted_keywords or [])
@@ -462,7 +489,9 @@ def score_variant_components(
     use_paper = paper_profile is not None and search_mode in ("paper_aware", "hybrid")
 
     if use_paper:
-        pp_s = paper_profile_combined_score(paper_text, paper_profile)
+        pp_s = paper_profile_combined_score(
+            paper_text, paper_profile, profile_embedding=paper_profile_embedding
+        )
         rel_s = compute_relation_match_score(
             paper_text, paper_profile, relation_types, paper_year=paper.get("year")
         )
