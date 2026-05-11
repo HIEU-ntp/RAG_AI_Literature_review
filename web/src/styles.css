@@ -426,6 +426,65 @@ a {
   text-decoration: none;
 }
 
+.review-content {
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 14px;
+  line-height: 1.8;
+  color: #183f3e;
+}
+
+.review-content .review-h1 {
+  font-size: 22px;
+  font-weight: 700;
+  color: #183f3e;
+  margin: 1.5rem 0 1rem 0;
+  border-bottom: 2px solid #183f3e;
+  padding-bottom: 0.5rem;
+}
+
+.review-content .review-h2 {
+  font-size: 18px;
+  font-weight: 600;
+  color: #24494b;
+  margin: 1.5rem 0 0.75rem 0;
+  background: rgba(24, 63, 62, 0.08);
+  padding: 0.5rem 0.75rem;
+  border-radius: 6px;
+  border-left: 4px solid #183f3e;
+}
+
+.review-content .review-h3 {
+  font-size: 16px;
+  font-weight: 600;
+  color: #2d5250;
+  margin: 1rem 0 0.5rem 0;
+}
+
+.review-content p {
+  margin: 0 0 0.75rem 0;
+  text-align: justify;
+}
+
+.review-content ul {
+  margin: 0.5rem 0 1rem 1rem;
+  padding-left: 1.5rem;
+}
+
+.review-content li {
+  margin: 0.25rem 0;
+  padding-left: 0.25rem;
+}
+
+.review-content strong {
+  color: #183f3e;
+  font-weight: 600;
+}
+
+.review-content em {
+  color: #2d5250;
+  font-style: italic;
+}
+
 ul {
   margin: 0;
   padding-left: 18px;

@@ -1,0 +1,27 @@
+INFO:     Started server process [93910]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:59575 - "GET /topics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59577 - "OPTIONS /literature-review HTTP/1.1" 200 OK
+Initializing Firebase Admin SDK
+INFO:     127.0.0.1:59577 - "POST /literature-review HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59577 - "OPTIONS /auth/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59579 - "OPTIONS /auth/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59593 - "OPTIONS /topics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59579 - "GET /topics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59579 - "OPTIONS /reading-list?topic_id=5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59593 - "OPTIONS /user-profile?topic_id=5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59595 - "OPTIONS /annotation-keywords?topic_id=5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59577 - "GET /auth/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59595 - "OPTIONS /admin/users HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59597 - "GET /user-profile?topic_id=5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59577 - "GET /auth/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59579 - "GET /reading-list?topic_id=5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59599 - "GET /admin/users HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59593 - "GET /annotation-keywords?topic_id=5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59593 - "GET /annotation-keywords?topic_id=5 HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [93910]

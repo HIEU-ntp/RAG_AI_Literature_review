@@ -824,6 +824,17 @@ await refreshReadingList();
     }
   }
 
+  async function deleteReadingItem(itemId) {
+    if (!confirm("Delete this saved paper?")) return;
+    try {
+      await api(`/reading-list/${itemId}`, "DELETE", token);
+      setNoticeWithToast("Paper removed from reading list");
+      await refreshReadingList();
+    } catch (e) {
+      setErrorWithToast(e.message);
+    }
+  }
+
   async function exportCitations(format) {
     try {
       const data = await api("/reading-list/export", "GET", token, null, {
@@ -1616,6 +1627,7 @@ onClick={() => setSelectedTopicId(topic.id)}
                         onChange={(e) => setAnnotationsDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
                       />
                       <button className="button button-secondary button-small" onClick={() => saveAnnotation(item.id)}>Save annotation</button>
+                      <button className="button button-danger button-small" onClick={() => deleteReadingItem(item.id)}>Delete</button>
                       {item.annotations?.length > 0 && (
                         <div className="annotation-list">
                           {item.annotations.map((a) => (

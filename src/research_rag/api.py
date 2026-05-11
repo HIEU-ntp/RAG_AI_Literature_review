@@ -80,16 +80,49 @@ app.add_middleware(
 )
 
 
-def _ensure_user_profile_blocked_keywords_column() -> None:
+def _fix_user_profiles_table() -> None:
     engine = get_engine()
     inspector = inspect(engine)
     if "user_profiles" not in inspector.get_table_names():
+        print("user_profiles table does not exist, skipping fix")
         return
     column_names = {column["name"] for column in inspector.get_columns("user_profiles")}
-    if "blocked_keywords_json" in column_names:
-        return
+    print(f"Current user_profiles columns: {column_names}")
+    
+    is_postgres = engine.dialect.name == "postgresql"
+    
     with engine.begin() as conn:
-        conn.execute(text("ALTER TABLE user_profiles ADD COLUMN blocked_keywords_json TEXT NOT NULL DEFAULT '[]'"))
+        try:
+            if "topic_id" not in column_names:
+                conn.execute(text("ALTER TABLE user_profiles ADD COLUMN topic_id INTEGER"))
+                print("Added topic_id column")
+            if "keyword_profile_json" not in column_names:
+                conn.execute(text("ALTER TABLE user_profiles ADD COLUMN keyword_profile_json TEXT DEFAULT '{}'"))
+                print("Added keyword_profile_json column")
+            if "embedding_profile_json" not in column_names:
+                conn.execute(text("ALTER TABLE user_profiles ADD COLUMN embedding_profile_json TEXT DEFAULT '[]'"))
+                print("Added embedding_profile_json column")
+            if "blocked_keywords_json" not in column_names:
+                conn.execute(text("ALTER TABLE user_profiles ADD COLUMN blocked_keywords_json TEXT DEFAULT '[]'"))
+                print("Added blocked_keywords_json column")
+            if "updated_at" not in column_names:
+                conn.execute(text("ALTER TABLE user_profiles ADD COLUMN updated_at TIMESTAMP"))
+                print("Added updated_at column")
+            
+            if is_postgres:
+                conn.execute(text("ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS user_profiles_user_id_topic_id_key"))
+                conn.execute(text("ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS ix_user_profiles_user_id"))
+                conn.execute(text("ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS user_profiles_pkey"))
+                conn.execute(text("ALTER TABLE user_profiles ADD PRIMARY KEY (id)"))
+                conn.execute(text("ALTER TABLE user_profiles ADD UNIQUE (user_id, topic_id)"))
+                print("Added unique constraint")
+            
+            conn.commit()
+            print("user_profiles table fixed successfully")
+        except Exception as e:
+            print(f"user_profiles fix ERROR: {e}")
+            import traceback
+            traceback.print_exc()
 
 
 @app.on_event("startup")
@@ -98,7 +131,7 @@ async def startup_event():
     try:
         init_engine()
         Base.metadata.create_all(bind=get_engine())
-        _ensure_user_profile_blocked_keywords_column()
+        _fix_user_profiles_table()
     except Exception as e:
         print(f"Warning: DB initialization during startup: {e}")
 
@@ -627,7 +660,7 @@ def search_topic(
 
     db.commit()
 
-    rebuild_user_profile(db, current_user.id, topic.id)
+    # rebuild_user_profile(db, current_user.id, topic.id)  # TEMP disabled
     db.commit()
 
     topic_profile = get_topic_profile(db, topic.id, current_user.id) if payload.use_personalization else {"keywords": {}, "embedding": []}
@@ -962,7 +995,7 @@ def save_to_reading_list(
     )
 
     db.commit()
-    rebuild_user_profile(db, current_user.id, payload.topic_id)
+    # rebuild_user_profile(db, current_user.id, payload.topic_id)  # TEMP disabled
     db.commit()
     db.refresh(item)
     db.refresh(paper)
@@ -1024,6 +1057,25 @@ def list_reading_items(
     return out
 
 
+@app.delete("/reading-list/{item_id}")
+def delete_reading_item(
+    item_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    item = db.query(ReadingListItem).filter(
+        ReadingListItem.id == item_id,
+        ReadingListItem.user_id == current_user.id
+    ).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    
+    db.query(Annotation).filter(Annotation.reading_list_item_id == item_id).delete(synchronize_session=False)
+    db.delete(item)
+    db.commit()
+    return {"status": "deleted", "item_id": item_id}
+
+
 @app.post("/reading-list/{item_id}/annotations", response_model=AnnotationResponse)
 def add_annotation(
     item_id: int,
@@ -1053,7 +1105,7 @@ def add_annotation(
         event_type="annotation",
     )
     db.commit()
-    rebuild_user_profile(db, current_user.id, item.topic_id)
+    # rebuild_user_profile(db, current_user.id, item.topic_id)  # TEMP disabled
     db.commit()
     db.refresh(ann)
     return AnnotationResponse(id=ann.id, note=ann.note, created_at=ann.created_at)
