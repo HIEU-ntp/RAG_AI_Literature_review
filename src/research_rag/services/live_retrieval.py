@@ -177,3 +177,140 @@ def live_rag_search(
 
     logger.info(f"Live search '{query[:50]}...' returned {len(results)} results from {len(candidates)} candidates")
     return results
+
+
+def live_candidate_search(
+    query: str,
+    topic_description: str = "",
+    source_limit: int = 20,
+) -> list[dict]:
+    """
+    Fetch candidates from Semantic Scholar and arXiv using a supplied query string.
+    
+    Low-level function used by multi-query retrieval. Returns ranked candidates
+    without final personalization.
+    
+    Args:
+        query: Search query string
+        topic_description: Optional topic context to append to query
+        source_limit: Max candidates per source
+    
+    Returns:
+        List of candidate papers with relevance scores
+    """
+    candidates = _collect_candidates(query, topic_description, source_limit)
+    if not candidates:
+        return []
+    
+    try:
+        query_embedding = embed_text(query)
+        
+        chunk_texts: list[str] = []
+        chunk_index: list[tuple[int, str]] = []
+        paper_chunks: dict[int, list[str]] = defaultdict(list)
+        
+        for paper_index, paper in enumerate(candidates):
+            text_parts = [paper.get("title", ""), paper.get("abstract", "")]
+            chunks = _chunk_text("\n\n".join(part for part in text_parts if part.strip()))
+            if not chunks:
+                continue
+            for chunk in chunks:
+                chunk_texts.append(chunk)
+                chunk_index.append((paper_index, chunk))
+        
+        if not chunk_texts:
+            return []
+        
+        chunk_embeddings = embed_texts(chunk_texts)
+        best_by_paper: dict[int, dict] = {}
+        
+        for (paper_index, chunk_text), chunk_embedding in zip(chunk_index, chunk_embeddings):
+            score = _cosine_similarity(query_embedding, chunk_embedding)
+            current = best_by_paper.get(paper_index)
+            if current is None or score > current["relevance_score"]:
+                best_by_paper[paper_index] = {
+                    "relevance_score": score,
+                    "matched_chunk": chunk_text,
+                }
+            paper_chunks[paper_index].append(chunk_text)
+        
+        ranked: list[dict] = []
+        for paper_index, paper in enumerate(candidates):
+            best_match = best_by_paper.get(paper_index)
+            if not best_match:
+                continue
+            
+            result = dict(paper)
+            result["relevance_score"] = float(best_match["relevance_score"])
+            result["matched_chunk"] = best_match["matched_chunk"]
+            result["matched_chunk_count"] = len(paper_chunks.get(paper_index, []))
+            ranked.append(result)
+    
+    except Exception as exc:
+        logger.error(f"Live candidate search failed: {exc}")
+        return []
+    
+    ranked.sort(key=lambda item: item.get("relevance_score", 0.0), reverse=True)
+    return ranked
+
+
+def score_candidates_by_query(
+    *,
+    candidates: list[dict],
+    query_text: str,
+) -> list[dict]:
+    """
+    Score a list of candidates by embedding similarity to a query.
+    
+    Low-level function for custom query scoring. Returns candidates with
+    updated relevance scores based on the provided query.
+    
+    Args:
+        candidates: List of paper candidates with title and abstract
+        query_text: Query string for embedding
+    
+    Returns:
+        List of candidates with updated relevance scores
+    """
+    if not candidates or not query_text:
+        return candidates
+    
+    try:
+        query_embedding = embed_text(query_text)
+        
+        chunk_texts: list[str] = []
+        chunk_index: list[tuple[int, str]] = []
+        
+        for cand_index, candidate in enumerate(candidates):
+            text_parts = [candidate.get("title", ""), candidate.get("abstract", "")]
+            chunks = _chunk_text("\n\n".join(part for part in text_parts if part.strip()))
+            if not chunks:
+                continue
+            for chunk in chunks:
+                chunk_texts.append(chunk)
+                chunk_index.append((cand_index, chunk))
+        
+        if not chunk_texts:
+            return candidates
+        
+        chunk_embeddings = embed_texts(chunk_texts)
+        best_by_candidate: dict[int, float] = {}
+        
+        for (cand_index, chunk_text), chunk_embedding in zip(chunk_index, chunk_embeddings):
+            score = _cosine_similarity(query_embedding, chunk_embedding)
+            current_score = best_by_candidate.get(cand_index, 0.0)
+            if score > current_score:
+                best_by_candidate[cand_index] = score
+        
+        # Update scores
+        result = []
+        for cand_index, candidate in enumerate(candidates):
+            result_cand = dict(candidate)
+            result_cand["relevance_score"] = best_by_candidate.get(cand_index, 0.0)
+            result.append(result_cand)
+        
+        return result
+    
+    except Exception as exc:
+        logger.error(f"Score candidates failed: {exc}")
+        return candidates

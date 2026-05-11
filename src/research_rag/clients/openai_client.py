@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from openai import OpenAI
 
 from ..settings import settings
@@ -82,7 +83,6 @@ def extract_keywords(search_query: str, top_k: int = 10) -> list[str]:
         if content.endswith("```"):
             content = content[:-3].strip()
     
-    import json
     try:
         keywords = json.loads(content)
         if isinstance(keywords, list):
@@ -181,3 +181,232 @@ def enhance_review(topic_title: str, topic_description: str, user_review: str) -
         temperature=0.3,
     )
     return (resp.choices[0].message.content or "").strip()
+
+
+def build_query_plan(
+    *,
+    topic_title: str,
+    topic_description: str,
+    original_query: str,
+    clarifying_answers: dict[str, str] | None = None,
+    relation_types: list[str] | None = None,
+    max_query_variants: int = 8,
+) -> dict:
+    """Call LLM to generate structured query plan with research intent and query variants."""
+    if not settings.openai_api_key:
+        # Fallback: return minimal plan
+        return {
+            "plan_id": "fallback-plan",
+            "research_intent": {
+                "primary_goal": original_query,
+                "problem_scope": topic_description,
+                "key_terms": original_query.split()[:5],
+                "facets": [],
+            },
+            "clarifying_questions": [],
+            "query_variants": [
+                {
+                    "query": original_query,
+                    "type": "original",
+                    "priority": 1.0,
+                    "rationale": "Original user query",
+                    "avoid": [],
+                }
+            ],
+            "confidence": 0.5,
+            "warnings": ["LLM query planning unavailable; using fallback plan."],
+        }
+
+    client = get_openai_client()
+    
+    system_prompt = (
+        "You are a research query planning assistant for academic literature search.\n\n"
+        "Your job is to transform the user's research description into a structured search plan. "
+        "You must not write a literature review. You must not invent paper titles, author names, "
+        "dataset names, or method names unless they are explicitly present in the provided context "
+        "or are widely known generic terms.\n\n"
+        "You must preserve the original user intent and avoid query drift. Always keep the user's "
+        "original query as one search path. Generate diverse query variants that cover different "
+        "facets of the intent.\n\n"
+        "Return only valid JSON. Do not use markdown fences. Do not include explanations outside JSON."
+    )
+    
+    clarifying_answers_json = json.dumps(clarifying_answers or {}, ensure_ascii=False)
+    relation_types_json = json.dumps(relation_types or [], ensure_ascii=False)
+    
+    user_prompt = (
+        f"Topic title: {topic_title}\n\n"
+        f"Topic description: {topic_description}\n\n"
+        f"User research description / search query: {original_query}\n\n"
+        f"User clarifying answers, if any:\n{clarifying_answers_json}\n\n"
+        f"Requested relation types:\n{relation_types_json}\n\n"
+        f"Produce a JSON object with this exact schema:\n"
+        f'{{\n'
+        f'  "plan_id": "unique-id",\n'
+        f'  "research_intent": {{\n'
+        f'    "primary_goal": "main research goal",\n'
+        f'    "problem_scope": "scope of the problem",\n'
+        f'    "key_terms": ["term1", "term2"],\n'
+        f'    "facets": [{{"name": "facet1", "importance": 0.8, "keywords": ["kw1"]}}]\n'
+        f'  }},\n'
+        f'  "clarifying_questions": [{{"id": "q1", "question": "text", "required": false}}],\n'
+        f'  "query_variants": [{{"query": "search query", "type": "expanded", "priority": 0.9, "rationale": "why", "avoid": []}}],\n'
+        f'  "confidence": 0.8,\n'
+        f'  "warnings": []\n'
+        f'}}\n\n'
+        f"Rules:\n"
+        f"- Generate at most {max_query_variants} query variants.\n"
+        f"- Each query must be concise, search-engine friendly, and less than 18 words.\n"
+        f"- Avoid very long natural language questions as queries.\n"
+        f"- Use quoted phrases only for important exact terms.\n"
+        f"- Do not invent datasets or method names not present in the context unless they are generic task names.\n"
+        f"- Include at least one broad query and one method/problem-specific query.\n"
+        f"- If intent is ambiguous, include 1-3 clarifying questions.\n"
+        f"- If user answers are sufficient, do not include required clarifying questions."
+    )
+    
+    resp = client.chat.completions.create(
+        model=settings.openai_chat_model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.3,
+    )
+    
+    content = (resp.choices[0].message.content or "").strip()
+    
+    # Remove markdown code block if present
+    if content.startswith("```"):
+        content = content.split("```")[1]
+        if content.startswith("json"):
+            content = content[4:]
+        content = content.strip()
+    
+    try:
+        plan_dict = json.loads(content)
+        return plan_dict
+    except json.JSONDecodeError as e:
+        # Fallback if JSON parsing fails
+        return {
+            "plan_id": "fallback-parse-error",
+            "research_intent": {
+                "primary_goal": original_query,
+                "problem_scope": topic_description,
+                "key_terms": original_query.split()[:5],
+                "facets": [],
+            },
+            "clarifying_questions": [],
+            "query_variants": [
+                {
+                    "query": original_query,
+                    "type": "original",
+                    "priority": 1.0,
+                    "rationale": "Original user query (fallback due to parsing error)",
+                    "avoid": [],
+                }
+            ],
+            "confidence": 0.3,
+            "warnings": [f"LLM response parsing failed: {str(e)}"],
+        }
+
+
+def extract_paper_profile(
+    *,
+    topic_title: str,
+    topic_description: str,
+    filename: str,
+    pdf_text: str,
+) -> dict:
+    """Extract structured paper profile from PDF text."""
+    if not settings.openai_api_key:
+        return {
+            "title": filename,
+            "abstract": "",
+            "problem": "",
+            "task": "",
+            "methods": [],
+            "datasets": [],
+            "baselines": [],
+            "limitations": [],
+            "key_terms": [],
+            "search_intent_suggestions": [],
+        }
+
+    client = get_openai_client()
+    
+    # Truncate PDF text for LLM processing
+    MAX_CHARS_FOR_PROFILE = 60_000
+    pdf_text_truncated = pdf_text[:MAX_CHARS_FOR_PROFILE]
+    
+    system_prompt = (
+        "You are an academic paper analysis assistant.\n\n"
+        "Your job is to extract a factual paper profile from the provided PDF text. "
+        "You must only use evidence from the provided text. If a field is unknown, "
+        "return an empty string or empty list. Do not invent missing metadata. "
+        "Do not summarize beyond what is supported by the text.\n\n"
+        "Return only valid JSON. Do not use markdown fences."
+    )
+    
+    user_prompt = (
+        f"Topic title: {topic_title}\n\n"
+        f"Topic description: {topic_description}\n\n"
+        f"Filename: {filename}\n\n"
+        f"Extracted PDF text:\n{pdf_text_truncated}\n\n"
+        f"Return JSON with this exact schema:\n"
+        f'{{\n'
+        f'  "title": "",\n'
+        f'  "abstract": "",\n'
+        f'  "problem": "",\n'
+        f'  "task": "",\n'
+        f'  "methods": [],\n'
+        f'  "datasets": [],\n'
+        f'  "baselines": [],\n'
+        f'  "limitations": [],\n'
+        f'  "key_terms": [],\n'
+        f'  "search_intent_suggestions": []\n'
+        f'}}\n\n'
+        f"Rules:\n"
+        f"- Extract title from the paper (from the PDF).\n"
+        f"- Extract or paraphrase abstract if available.\n"
+        f"- Extract problem statement or research question if clearly stated.\n"
+        f"- Extract task/objective if distinct from problem.\n"
+        f"- List methods, datasets, baselines, and limitations explicitly mentioned.\n"
+        f"- Extract key terms from the paper's content.\n"
+        f"- Suggest 2-3 search intents to find related work (e.g., 'papers addressing same problem', 'alternative methods')."
+    )
+    
+    resp = client.chat.completions.create(
+        model=settings.openai_chat_model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.2,
+    )
+    
+    content = (resp.choices[0].message.content or "").strip()
+    
+    # Remove markdown code block if present
+    if content.startswith("```"):
+        content = content.split("```")[1]
+        if content.startswith("json"):
+            content = content[4:]
+        content = content.strip()
+    
+    try:
+        profile_dict = json.loads(content)
+        return profile_dict
+    except json.JSONDecodeError:
+        return {
+            "title": filename,
+            "abstract": "",
+            "problem": "",
+            "task": "",
+            "methods": [],
+            "datasets": [],
+            "baselines": [],
+            "limitations": [],
+            "key_terms": [],
+            "search_intent_suggestions": [],
+        }

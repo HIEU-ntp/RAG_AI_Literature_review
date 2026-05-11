@@ -1,6 +1,6 @@
 import json
 import sys
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, UploadFile, File
 from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
@@ -12,6 +12,8 @@ from .deps import get_current_user, require_admin
 from .models import (
     Annotation,
     Paper,
+    PaperContext,
+    QueryPlanLog,
     ReadingListItem,
     ResearchTopic,
     SearchLog,
@@ -33,7 +35,10 @@ from .schemas import (
     LiteratureReviewResponse,
     LoginRequest,
     MeResponse,
+    PaperContextResponse,
     PaperResult,
+    QueryPlanRequest,
+    QueryPlanResponse,
     ReadingItemResponse,
     RegisterRequest,
     SaveReadingRequest,
@@ -48,8 +53,11 @@ from .schemas import (
 from .services.citations import to_apa, to_bibtex
 from .services.literature_review import build_saved_paper_review
 from .services.live_retrieval import live_rag_search
+from .services.multi_query_retrieval import planned_multi_query_search, hybrid_planned_search
+from .services.paper_context import extract_pdf_text_from_upload, validate_pdf_file
 from .services.personalization import get_topic_profile
 from .services.personalization import block_profile_keyword, load_user_profile, log_user_event, rebuild_user_profile
+from .services.query_planning import build_query_plan, extract_paper_profile
 from .clients.openai_client import summarize_relevance
 from .settings import settings
 
@@ -467,14 +475,161 @@ def search_topic(
                 "embedding": topic_profile.get("embedding") or [],
             }
 
-    results = live_rag_search(
-        query=payload.query,
-        topic_description=topic.description,
-        top_k=payload.top_k,
-        topic_profile=topic_profile,
-        user_id=current_user.id,
-        topic_id=topic.id,
-    )
+    # Route by search mode
+    if payload.search_mode == "simple_live" and not payload.use_query_planning:
+        # Mode 1: Simple live search (backward compatible)
+        results = live_rag_search(
+            query=payload.query,
+            topic_description=topic.description,
+            top_k=payload.top_k,
+            topic_profile=topic_profile,
+            user_id=current_user.id,
+            topic_id=topic.id,
+        )
+    
+    elif payload.search_mode == "llm_text" or (payload.search_mode == "simple_live" and payload.use_query_planning):
+        # Mode 2: LLM-guided query planning from text
+        try:
+            query_plan = build_query_plan(
+                topic_title=topic.title,
+                topic_description=topic.description,
+                original_query=payload.query,
+                clarifying_answers=payload.clarifying_answers or {},
+                max_query_variants=8,
+            )
+            
+            # Log the query plan
+            db.add(QueryPlanLog(
+                user_id=current_user.id,
+                topic_id=topic.id,
+                plan_json=json.dumps({
+                    "plan_id": query_plan.plan_id,
+                    "research_intent": {
+                        "primary_goal": query_plan.research_intent.primary_goal,
+                        "problem_scope": query_plan.research_intent.problem_scope,
+                        "key_terms": query_plan.research_intent.key_terms,
+                    },
+                    "confidence": query_plan.confidence,
+                }, ensure_ascii=False),
+                original_query=payload.query,
+                search_mode="llm_text",
+            ))
+            db.commit()
+            
+            results = planned_multi_query_search(
+                query_plan=query_plan,
+                topic_description=topic.description,
+                top_k=payload.top_k,
+                topic_id=topic.id,
+                user_id=current_user.id,
+                use_personalization=payload.use_personalization,
+            )
+        except Exception as e:
+            print(f"Query planning failed: {e}, falling back to simple search")
+            results = live_rag_search(
+                query=payload.query,
+                topic_description=topic.description,
+                top_k=payload.top_k,
+                topic_profile=topic_profile,
+                user_id=current_user.id,
+                topic_id=topic.id,
+            )
+    
+    elif payload.search_mode == "paper_aware":
+        # Mode 3: Paper-aware query planning
+        paper_context = None
+        
+        if payload.paper_context_id:
+            paper_context_row = db.query(PaperContext).filter(
+                PaperContext.id == payload.paper_context_id,
+                PaperContext.user_id == current_user.id,
+                PaperContext.topic_id == topic.id,
+            ).first()
+            
+            if paper_context_row:
+                try:
+                    paper_profile = extract_paper_profile(
+                        topic_title=topic.title,
+                        topic_description=topic.description,
+                        filename=paper_context_row.filename,
+                        pdf_text=paper_context_row.extracted_text,
+                    )
+                except:
+                    paper_profile = None
+        
+        if not paper_context and not paper_profile:
+            raise HTTPException(status_code=400, detail="Paper context required for paper_aware mode")
+        
+        try:
+            query_plan = build_query_plan(
+                topic_title=topic.title,
+                topic_description=topic.description,
+                original_query=payload.query,
+                clarifying_answers=payload.clarifying_answers or {},
+                relation_types=payload.relation_types or [],
+                max_query_variants=8,
+            )
+            
+            results = planned_multi_query_search(
+                query_plan=query_plan,
+                topic_description=topic.description,
+                top_k=payload.top_k,
+                topic_id=topic.id,
+                user_id=current_user.id,
+                use_personalization=payload.use_personalization,
+                paper_profile=paper_profile if 'paper_profile' in locals() else None,
+            )
+        except Exception as e:
+            print(f"Paper-aware search failed: {e}, falling back to simple search")
+            results = live_rag_search(
+                query=payload.query,
+                topic_description=topic.description,
+                top_k=payload.top_k,
+                topic_profile=topic_profile,
+                user_id=current_user.id,
+                topic_id=topic.id,
+            )
+    
+    elif payload.search_mode == "hybrid":
+        # Mode 4: Hybrid search (live + indexed)
+        try:
+            query_plan = build_query_plan(
+                topic_title=topic.title,
+                topic_description=topic.description,
+                original_query=payload.query,
+                clarifying_answers=payload.clarifying_answers or {},
+                max_query_variants=8,
+            )
+            
+            results = hybrid_planned_search(
+                query_plan=query_plan,
+                topic_description=topic.description,
+                top_k=payload.top_k,
+                topic_id=topic.id,
+                user_id=current_user.id,
+                use_personalization=payload.use_personalization,
+            )
+        except Exception as e:
+            print(f"Hybrid search failed: {e}, falling back to simple search")
+            results = live_rag_search(
+                query=payload.query,
+                topic_description=topic.description,
+                top_k=payload.top_k,
+                topic_profile=topic_profile,
+                user_id=current_user.id,
+                topic_id=topic.id,
+            )
+    
+    else:
+        # Unknown mode, use simple search
+        results = live_rag_search(
+            query=payload.query,
+            topic_description=topic.description,
+            top_k=payload.top_k,
+            topic_profile=topic_profile,
+            user_id=current_user.id,
+            topic_id=topic.id,
+        )
 
     # Build response with safe defaults for optional fields
     paper_results = []
@@ -814,3 +969,113 @@ def update_topic_review(
     db.commit()
     db.refresh(topic)
     return TopicResponse(id=topic.id, title=topic.title, description=topic.description, review=topic.review or "")
+
+
+# Query Planning Endpoints
+
+@app.post("/query-plan", response_model=QueryPlanResponse)
+def create_query_plan(
+    payload: QueryPlanRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> QueryPlanResponse:
+    """Create a query plan preview before search."""
+    topic = db.query(ResearchTopic).filter(
+        ResearchTopic.id == payload.topic_id,
+        ResearchTopic.user_id == current_user.id,
+    ).first()
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    
+    try:
+        plan = build_query_plan(
+            topic_title=topic.title,
+            topic_description=topic.description,
+            original_query=payload.original_query,
+            clarifying_answers=payload.clarifying_answers or {},
+            relation_types=payload.relation_types or [],
+            max_query_variants=payload.max_query_variants,
+        )
+        
+        # Log the plan
+        db.add(QueryPlanLog(
+            user_id=current_user.id,
+            topic_id=topic.id,
+            plan_json=json.dumps({
+                "plan_id": plan.plan_id,
+                "research_intent": {
+                    "primary_goal": plan.research_intent.primary_goal,
+                    "problem_scope": plan.research_intent.problem_scope,
+                    "key_terms": plan.research_intent.key_terms,
+                },
+                "confidence": plan.confidence,
+            }, ensure_ascii=False),
+            original_query=payload.original_query,
+            search_mode="llm_text",
+        ))
+        db.commit()
+        
+        return QueryPlanResponse(plan=plan)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Query planning failed: {str(e)}")
+
+
+@app.post("/paper-context/upload", response_model=PaperContextResponse)
+def upload_paper_context(
+    topic_id: int = Query(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> PaperContextResponse:
+    """Upload a PDF paper for context-aware search."""
+    topic = db.query(ResearchTopic).filter(
+        ResearchTopic.id == topic_id,
+        ResearchTopic.user_id == current_user.id,
+    ).first()
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No filename provided")
+    
+    try:
+        # Read file content
+        file_content = file.file.read()
+        file.file.seek(0)  # Reset for potential retry
+        
+        # Validate PDF
+        is_valid, error_msg = validate_pdf_file(file_content, file.filename or "")
+        if not is_valid:
+            raise HTTPException(status_code=400, detail=error_msg)
+        
+        # Extract text
+        extracted_text = extract_pdf_text_from_upload(file_content, file.filename or "")
+        
+        if not extracted_text:
+            raise HTTPException(status_code=400, detail="No text could be extracted from PDF")
+        
+        # Create paper context record
+        paper_ctx = PaperContext(
+            user_id=current_user.id,
+            topic_id=topic.id,
+            filename=file.filename or "unknown.pdf",
+            extracted_text=extracted_text,
+            paper_profile_json="{}",
+        )
+        
+        db.add(paper_ctx)
+        db.commit()
+        db.refresh(paper_ctx)
+        
+        return PaperContextResponse(
+            id=paper_ctx.id,
+            topic_id=paper_ctx.topic_id,
+            filename=paper_ctx.filename,
+            extracted_text_length=len(paper_ctx.extracted_text),
+            created_at=paper_ctx.created_at,
+        )
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"PDF upload failed: {str(e)}")
