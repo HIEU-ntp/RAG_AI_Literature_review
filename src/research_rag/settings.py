@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     enable_library_catalog: bool = True
     use_local_seed_catalog: bool = True
 
+    auth_dev_firebase_unverified_bypass: bool = False
+
     @field_validator(
         "openai_api_key",
         "qdrant_api_key",

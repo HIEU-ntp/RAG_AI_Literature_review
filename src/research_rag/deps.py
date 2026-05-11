@@ -1,3 +1,4 @@
+import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
@@ -6,6 +7,7 @@ from .auth import decode_access_token
 from .clients.firebase_client import verify_firebase_token
 from .db import get_db
 from .models import User
+from .settings import settings
 
 security = HTTPBearer(auto_error=False)
 
@@ -46,6 +48,34 @@ def _sync_firebase_user(db: Session, firebase_user: dict) -> User:
     return user
 
 
+def _dev_firebase_bypass_allowed() -> bool:
+    return bool(
+        settings.auth_dev_firebase_unverified_bypass
+        and settings.database_url
+        and settings.database_url.lower().startswith("sqlite:")
+    )
+
+
+def _user_from_firebase_jwt_unverified(db: Session, token: str) -> User | None:
+    try:
+        payload = jwt.decode(
+            token,
+            options={"verify_signature": False},
+            algorithms=["RS256"],
+        )
+    except Exception:
+        return None
+    email = payload.get("email")
+    if not email or not isinstance(email, str):
+        return None
+    firebase_like = {
+        "email": email,
+        "name": payload.get("name"),
+        "display_name": payload.get("name"),
+    }
+    return _sync_firebase_user(db, firebase_like)
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     db: Session = Depends(get_db),
@@ -71,11 +101,15 @@ def get_current_user(
     except Exception:
         pass
 
+    user: User | None = None
     try:
         firebase_user = verify_firebase_token(token)
         user = _sync_firebase_user(db, firebase_user)
-    except HTTPException:
-        raise
+    except HTTPException as exc:
+        if _dev_firebase_bypass_allowed():
+            user = _user_from_firebase_jwt_unverified(db, token)
+        if user is None:
+            raise exc
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
