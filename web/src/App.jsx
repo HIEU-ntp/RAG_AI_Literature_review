@@ -56,12 +56,19 @@ function formatScoreFormula(weights) {
     .join(" + ");
 }
 
-function hasUnansweredRequiredQuestions(plan, answers) {
+function hasUnansweredClarifyingQuestions(plan, answers) {
   return (plan?.clarifying_questions || []).some((q) => {
-    if (!q.required) return false;
     const value = answers[q.id];
+    if (Array.isArray(value)) {
+      return value.length === 0;
+    }
     return !value || String(value).trim().length === 0;
   });
+}
+
+function initVariantIndicesFromPlan(plan) {
+  const n = (plan?.query_variants || []).length;
+  return Array.from({ length: n }, (_, i) => i);
 }
 
 function ClarifyingAnswerField({ q, clarifyingAnswers, setClarifyingAnswers }) {
@@ -185,6 +192,10 @@ export default function App() {
   const [lastSearchMeta, setLastSearchMeta] = useState(null);
   const [queryPlanPreview, setQueryPlanPreview] = useState(null);
   const [previewPlanLoading, setPreviewPlanLoading] = useState(false);
+  const [queryPlanStale, setQueryPlanStale] = useState(false);
+  const [queryPlanApproved, setQueryPlanApproved] = useState(false);
+  const [clarifyingSnapshotAtPlan, setClarifyingSnapshotAtPlan] = useState({});
+  const [enabledVariantIndices, setEnabledVariantIndices] = useState([]);
 
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
@@ -202,6 +213,10 @@ export default function App() {
     const t = setTimeout(() => {
       setQueryPlanPreview(null);
       setClarifyingAnswers({});
+      setQueryPlanStale(false);
+      setQueryPlanApproved(false);
+      setClarifyingSnapshotAtPlan({});
+      setEnabledVariantIndices([]);
     }, 700);
     return () => clearTimeout(t);
   }, [query]);
@@ -209,7 +224,21 @@ export default function App() {
   useEffect(() => {
     setQueryPlanPreview(null);
     setClarifyingAnswers({});
+    setQueryPlanStale(false);
+    setQueryPlanApproved(false);
+    setClarifyingSnapshotAtPlan({});
+    setEnabledVariantIndices([]);
   }, [searchMode, selectedTopicId, paperContextId, relationTypesSig]);
+
+  useEffect(() => {
+    if (!queryPlanPreview) return;
+    if (JSON.stringify(clarifyingAnswers) !== JSON.stringify(clarifyingSnapshotAtPlan)) {
+      setQueryPlanStale(true);
+      setQueryPlanApproved(false);
+    } else {
+      setQueryPlanStale(false);
+    }
+  }, [clarifyingAnswers, clarifyingSnapshotAtPlan, queryPlanPreview]);
 
   useEffect(() => {
     if (!user) {
@@ -523,6 +552,23 @@ export default function App() {
     };
   }
 
+  function buildQueryPlanOverrideForSearch() {
+    if (!queryPlanPreview) return null;
+    const variants = (queryPlanPreview.query_variants || []).filter((_, i) =>
+      enabledVariantIndices.includes(i)
+    );
+    return { ...queryPlanPreview, query_variants: variants };
+  }
+
+  function toggleVariantIndex(idx) {
+    setEnabledVariantIndices((prev) => {
+      const has = prev.includes(idx);
+      const next = has ? prev.filter((x) => x !== idx) : [...prev, idx].sort((a, b) => a - b);
+      return next;
+    });
+    setQueryPlanApproved(false);
+  }
+
   async function runSearch() {
     if (!query.trim() || !token) return;
     if (!selectedTopicId) {
@@ -542,11 +588,24 @@ export default function App() {
       setLoadingMessage("Building query plan...");
       try {
         const data = await api("/query-plan", "POST", token, buildQueryPlanRequestBody());
-        setQueryPlanPreview(data.plan || null);
-        setNotice("Query plan ready. Review clarifying questions, then click Search again to run.");
+        const plan = data.plan || null;
+        setQueryPlanPreview(plan);
+        if (plan) {
+          setEnabledVariantIndices(initVariantIndicesFromPlan(plan));
+          setClarifyingSnapshotAtPlan({ ...clarifyingAnswers });
+          setQueryPlanStale(false);
+          setQueryPlanApproved(false);
+        }
+        setNotice(
+          "Query plan ready. Answer clarifying questions if any, use Refresh plan after edits, approve the plan, then search."
+        );
       } catch (e) {
         setError(e.message);
         setQueryPlanPreview(null);
+        setEnabledVariantIndices([]);
+        setClarifyingSnapshotAtPlan({});
+        setQueryPlanStale(false);
+        setQueryPlanApproved(false);
       } finally {
         setIsLoading(false);
         setLoadingMessage("");
@@ -554,8 +613,42 @@ export default function App() {
       return;
     }
 
-    if (planningMode && hasUnansweredRequiredQuestions(queryPlanPreview, clarifyingAnswers)) {
-      setError("Please answer the required clarifying questions before searching.");
+    if (planningMode && queryPlanStale) {
+      setError("");
+      setIsLoading(true);
+      setLoadingMessage("Refreshing query plan...");
+      try {
+        const data = await api("/query-plan", "POST", token, buildQueryPlanRequestBody());
+        const plan = data.plan || null;
+        setQueryPlanPreview(plan);
+        if (plan) {
+          setEnabledVariantIndices(initVariantIndicesFromPlan(plan));
+          setClarifyingSnapshotAtPlan({ ...clarifyingAnswers });
+          setQueryPlanStale(false);
+          setQueryPlanApproved(false);
+        }
+        setNotice("Query plan refreshed. Review, approve, then search.");
+      } catch (e) {
+        setError(e.message);
+      } finally {
+        setIsLoading(false);
+        setLoadingMessage("");
+      }
+      return;
+    }
+
+    if (planningMode && hasUnansweredClarifyingQuestions(queryPlanPreview, clarifyingAnswers)) {
+      setError("Answer every clarifying question before searching.");
+      return;
+    }
+
+    if (planningMode && !queryPlanApproved) {
+      setError("Approve the query plan before searching.");
+      return;
+    }
+
+    if (planningMode && enabledVariantIndices.length === 0) {
+      setError("Enable at least one query variant.");
       return;
     }
 
@@ -597,6 +690,7 @@ export default function App() {
         clarifying_answers: clarifyingAnswers,
         max_query_variants: 8,
         max_candidates_per_query: 20,
+        query_plan_override: planningMode ? buildQueryPlanOverrideForSearch() : null,
       });
       setResults(data.results || []);
       setLastSearchMeta({
@@ -625,11 +719,22 @@ export default function App() {
     setError("");
     try {
       const data = await api("/query-plan", "POST", token, buildQueryPlanRequestBody());
-      setQueryPlanPreview(data.plan || null);
+      const plan = data.plan || null;
+      setQueryPlanPreview(plan);
+      if (plan) {
+        setEnabledVariantIndices(initVariantIndicesFromPlan(plan));
+        setClarifyingSnapshotAtPlan({ ...clarifyingAnswers });
+        setQueryPlanStale(false);
+        setQueryPlanApproved(false);
+      }
       setNotice("Query plan preview updated.");
     } catch (e) {
       setError(e.message);
       setQueryPlanPreview(null);
+      setEnabledVariantIndices([]);
+      setClarifyingSnapshotAtPlan({});
+      setQueryPlanStale(false);
+      setQueryPlanApproved(false);
     } finally {
       setPreviewPlanLoading(false);
     }
@@ -1139,18 +1244,57 @@ export default function App() {
                       {(queryPlanPreview.query_variants || []).length > 0 && (
                         <div style={{ marginTop: "0.5rem" }}>
                           <div style={{ fontWeight: 600, marginBottom: "6px" }}>Generated queries</div>
-                          <ul style={{ margin: 0, paddingLeft: "1.2rem" }}>
+                          <ul style={{ margin: 0, paddingLeft: "0", listStyle: "none" }}>
                             {(queryPlanPreview.query_variants || []).map((v, i) => (
-                              <li key={i} style={{ marginBottom: "0.35rem" }}>
-                                <b>{v.type}</b> [{Number(v.priority).toFixed(2)}]: {v.query}
-                                {v.rationale ? (
-                                  <div style={{ fontSize: "12px", color: "#607473" }}>{v.rationale}</div>
-                                ) : null}
+                              <li
+                                key={i}
+                                style={{
+                                  marginBottom: "0.35rem",
+                                  display: "flex",
+                                  gap: "8px",
+                                  alignItems: "flex-start",
+                                }}
+                              >
+                                <label style={{ display: "flex", alignItems: "flex-start", gap: "6px", cursor: "pointer" }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={enabledVariantIndices.includes(i)}
+                                    onChange={() => toggleVariantIndex(i)}
+                                    style={{ marginTop: "3px" }}
+                                  />
+                                  <span>
+                                    <b>{v.type}</b> [{Number(v.priority).toFixed(2)}]: {v.query}
+                                    {v.rationale ? (
+                                      <div style={{ fontSize: "12px", color: "#607473" }}>{v.rationale}</div>
+                                    ) : null}
+                                  </span>
+                                </label>
                               </li>
                             ))}
                           </ul>
                         </div>
                       )}
+                      <div style={{ marginTop: "0.5rem", display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                        {queryPlanStale ? (
+                          <span style={{ color: "#b45309", fontWeight: 600 }}>Plan out of date — press Search to refresh</span>
+                        ) : queryPlanApproved ? (
+                          <span style={{ color: "#166534", fontWeight: 600 }}>Plan approved</span>
+                        ) : (
+                          <span style={{ color: "#607473" }}>Not approved</span>
+                        )}
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => setQueryPlanApproved(true)}
+                          disabled={
+                            queryPlanStale ||
+                            hasUnansweredClarifyingQuestions(queryPlanPreview, clarifyingAnswers) ||
+                            enabledVariantIndices.length === 0
+                          }
+                        >
+                          Approve query plan
+                        </button>
+                      </div>
                       <div style={{ marginTop: "0.5rem", color: "#607473" }}>
                         {(queryPlanPreview.query_variants || []).length} query variants · confidence{" "}
                         {typeof queryPlanPreview.confidence === "number"
