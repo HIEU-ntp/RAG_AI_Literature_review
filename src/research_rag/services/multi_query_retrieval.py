@@ -1,91 +1,126 @@
 """Multi-Query Retrieval Service - Execute retrieval with multiple query variants."""
+from __future__ import annotations
+
 from typing import Optional
-import json
 
-from sqlalchemy.orm import Session
+from ..schemas import PaperProfile, QueryPlan
+from ..services.live_retrieval import live_candidate_search
+from ..services.search_scoring import (
+    contains_excluded_terms,
+    paper_dedupe_key,
+    score_variant_components,
+)
 
-from ..services.live_retrieval import live_candidate_search, score_candidates_by_query
-from ..schemas import QueryPlan, PaperProfile
+
+def _scale_breakdown_to_display(bd: dict) -> dict:
+    out = dict(bd)
+    keys = (
+        "original_query_score",
+        "expanded_query_score",
+        "facet_coverage_score",
+        "paper_profile_score",
+        "relation_score",
+        "topic_profile_score",
+        "keyword_score",
+        "recency_score",
+        "final_score",
+        "base_score",
+        "embedding_score",
+        "ai_keyword_score",
+    )
+    for k in keys:
+        if k in out and isinstance(out[k], (int, float)):
+            v = float(out[k])
+            if v <= 1.0:
+                out[k] = round(v * 100, 2)
+    return out
 
 
 def planned_multi_query_search(
     *,
     query_plan: QueryPlan,
     topic_description: str,
+    original_query: str,
     top_k: int = 10,
     topic_id: int = 0,
     user_id: int = 0,
     use_personalization: bool = True,
     paper_profile: Optional[PaperProfile] = None,
+    search_mode: str = "llm_text",
+    max_candidates_per_query: int = 20,
+    excluded_keywords: Optional[list[str]] = None,
+    ai_extracted_keywords: Optional[list[str]] = None,
+    topic_profile: Optional[dict] = None,
+    relation_types: Optional[list[str]] = None,
 ) -> list[dict]:
-    """
-    Execute retrieval with multiple query variants from the plan.
-    
-    Algorithm:
-    1. Build query list from plan variants
-    2. For each variant, search Semantic Scholar and arXiv
-    3. Merge and deduplicate candidates
-    4. Apply mode-specific scoring
-    5. Return top_k results
-    
-    Args:
-        query_plan: QueryPlan object with variants
-        topic_description: Topic description for context
-        top_k: Number of top results to return
-        topic_id: Topic ID for tracking
-        user_id: User ID for tracking
-        use_personalization: Whether to apply personalization scoring
-        paper_profile: Optional paper profile for paper-aware mode
-    
-    Returns:
-        List of scored paper results
-    """
-    # Build candidate pool from all query variants
-    all_candidates = {}  # Key: (provider, provider_id), Value: candidate dict
-    
-    # Always include the first variant with highest priority
+    pool: dict[str, dict] = {}
+
     ordered_variants = sorted(query_plan.query_variants, key=lambda v: v.priority, reverse=True)
-    
+
     for variant in ordered_variants:
         try:
-            # Search with this variant
             candidates = live_candidate_search(
                 query=variant.query,
                 topic_description=topic_description,
-                source_limit=20,
+                source_limit=max_candidates_per_query,
             )
-            
-            # Add to pool, tracking which variants matched
-            for candidate in candidates:
-                key = (candidate.get("provider"), candidate.get("provider_id"))
-                if key not in all_candidates:
-                    all_candidates[key] = candidate
-                    all_candidates[key]["matched_query_variants"] = []
-                
-                # Track which variant matched this candidate
-                all_candidates[key]["matched_query_variants"].append({
-                    "query": variant.query,
-                    "type": variant.type,
-                    "priority": variant.priority
-                })
         except Exception as e:
             print(f"Warning: Query variant '{variant.query}' failed: {e}")
             continue
-    
-    if not all_candidates:
-        # Fallback: search with original query + topic
+
+        for candidate in candidates:
+            if contains_excluded_terms(candidate, excluded_keywords):
+                continue
+            key = paper_dedupe_key(candidate)
+            match_entry = {
+                "query": variant.query,
+                "type": variant.type,
+                "facet": variant.type,
+                "priority": variant.priority,
+                "score": float(candidate.get("relevance_score", 0.0)),
+            }
+            if key not in pool:
+                c = dict(candidate)
+                c["matched_query_variants"] = [match_entry]
+                pool[key] = c
+            else:
+                entry = pool[key]
+                if float(candidate.get("relevance_score", 0) or 0) > float(entry.get("relevance_score", 0) or 0):
+                    entry["relevance_score"] = candidate.get("relevance_score", 0)
+                nab = (candidate.get("abstract") or "") or ""
+                eab = (entry.get("abstract") or "") or ""
+                if len(nab) > len(eab):
+                    entry["abstract"] = nab
+                entry.setdefault("matched_query_variants", []).append(match_entry)
+
+    if not pool:
         candidates = live_candidate_search(
             query=query_plan.query_variants[0].query,
             topic_description=topic_description,
-            source_limit=20,
+            source_limit=max_candidates_per_query,
         )
-        return candidates[:top_k] if candidates else []
-    
-    # Convert to list and sort by relevance score
-    candidates_list = list(all_candidates.values())
-    candidates_list.sort(key=lambda c: c.get("relevance_score", 0.0), reverse=True)
-    
-    # Return top_k
+        return (candidates or [])[:top_k]
+
+    tp = topic_profile if use_personalization else {}
+    candidates_list = list(pool.values())
+    for c in candidates_list:
+        mv = c.get("matched_query_variants") or []
+        final, breakdown = score_variant_components(
+            paper=c,
+            original_query=original_query,
+            matched_variants=mv,
+            query_plan=query_plan,
+            topic_profile=tp,
+            ai_extracted_keywords=ai_extracted_keywords or [],
+            use_personalization=use_personalization,
+            search_mode="paper_aware" if search_mode == "paper_aware" else "llm_text",
+            paper_profile=paper_profile if search_mode == "paper_aware" else None,
+            relation_types=relation_types,
+        )
+        c["relevance_score"] = round(float(final) * 100, 2)
+        c["score_breakdown"] = _scale_breakdown_to_display(breakdown)
+
+    candidates_list.sort(key=lambda x: float(x.get("relevance_score", 0.0)), reverse=True)
     return candidates_list[:top_k]
 
 
@@ -93,33 +128,100 @@ def hybrid_planned_search(
     *,
     query_plan: QueryPlan,
     topic_description: str,
+    original_query: str,
     top_k: int = 10,
     topic_id: int = 0,
     user_id: int = 0,
     use_personalization: bool = True,
     paper_profile: Optional[PaperProfile] = None,
+    max_candidates_per_query: int = 20,
+    excluded_keywords: Optional[list[str]] = None,
+    ai_extracted_keywords: Optional[list[str]] = None,
+    topic_profile: Optional[dict] = None,
+    relation_types: Optional[list[str]] = None,
 ) -> list[dict]:
-    """
-    Execute hybrid search combining live + indexed sources (if available).
-    
-    For now, this falls back to planned_multi_query_search since Qdrant
-    integration may not be fully set up. Can be extended to include
-    indexed retrieval when available.
-    
-    Args:
-        Same as planned_multi_query_search
-    
-    Returns:
-        List of scored paper results
-    """
-    # Fallback to planned multi-query search for now
-    # TODO: Add Qdrant indexed search when fully integrated
-    return planned_multi_query_search(
+    live = planned_multi_query_search(
         query_plan=query_plan,
         topic_description=topic_description,
-        top_k=top_k,
+        original_query=original_query,
+        top_k=max(top_k * 2, 20),
         topic_id=topic_id,
         user_id=user_id,
         use_personalization=use_personalization,
         paper_profile=paper_profile,
+        search_mode="paper_aware" if paper_profile is not None else "llm_text",
+        max_candidates_per_query=max_candidates_per_query,
+        excluded_keywords=excluded_keywords,
+        ai_extracted_keywords=ai_extracted_keywords,
+        topic_profile=topic_profile,
+        relation_types=relation_types,
     )
+
+    indexed: list[dict] = []
+    try:
+        from ..services.retrieval import rag_search
+
+        for v in query_plan.query_variants[:4]:
+            hits = rag_search(
+                v.query,
+                topic_description,
+                top_k=max(8, max_candidates_per_query // 2),
+                user_profile=topic_profile if use_personalization else None,
+                user_id=user_id,
+                topic_id=topic_id,
+            )
+            for h in hits:
+                ih = dict(h)
+                rs = float(ih.get("relevance_score", 0) or 0)
+                if rs <= 1.0:
+                    rs = rs * 100
+                ih["relevance_score"] = rs
+                ih["matched_query_variants"] = [
+                    {
+                        "query": v.query,
+                        "type": "qdrant",
+                        "facet": "indexed",
+                        "priority": v.priority,
+                        "score": rs,
+                    }
+                ]
+                indexed.append(ih)
+    except Exception as exc:
+        print(f"Hybrid indexed leg failed: {exc}")
+
+    pool: dict[str, dict] = {}
+    for p in live + indexed:
+        if contains_excluded_terms(p, excluded_keywords):
+            continue
+        key = paper_dedupe_key(p)
+        if key not in pool:
+            pool[key] = dict(p)
+        else:
+            ex = pool[key]
+            if float(p.get("relevance_score", 0) or 0) > float(ex.get("relevance_score", 0) or 0):
+                ex["relevance_score"] = p.get("relevance_score", 0)
+            ex.setdefault("matched_query_variants", []).extend(p.get("matched_query_variants") or [])
+
+    out = list(pool.values())
+    tp = topic_profile if use_personalization else {}
+    for c in out:
+        mv = c.get("matched_query_variants") or []
+        final, breakdown = score_variant_components(
+            paper=c,
+            original_query=original_query,
+            matched_variants=mv,
+            query_plan=query_plan,
+            topic_profile=tp,
+            ai_extracted_keywords=ai_extracted_keywords or [],
+            use_personalization=use_personalization,
+            search_mode="hybrid",
+            paper_profile=None,
+            relation_types=relation_types,
+        )
+        c["relevance_score"] = round(float(final) * 100, 2)
+        bd = _scale_breakdown_to_display(breakdown)
+        bd["mode"] = "hybrid"
+        c["score_breakdown"] = bd
+
+    out.sort(key=lambda x: float(x.get("relevance_score", 0.0)), reverse=True)
+    return out[:top_k]
