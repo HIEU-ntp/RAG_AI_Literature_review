@@ -795,6 +795,52 @@ ul {
   border: 1px solid #bbf7d0;
 }
 
+.toast {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  padding: 14px 20px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  z-index: 9999;
+  animation: slideIn 0.3s ease, fadeOut 0.3s ease 2.7s forwards;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+  max-width: 320px;
+}
+
+.toast-success {
+  background: #16a34a;
+  color: white;
+  border: none;
+}
+
+.toast-error {
+  background: #dc2626;
+  color: white;
+  border: none;
+}
+
+@keyframes slideIn {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes fadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 .hero-layout,
 .page-grid {
   background: #f6f0e8;
@@ -968,6 +1014,8 @@ ul {
   font: inherit;
   background: #ffffff;
   color: #183f3e;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
 }
 
 .field:focus {
@@ -1032,6 +1080,7 @@ ul {
   padding: 16px;
   display: grid;
   gap: 10px;
+  overflow: hidden;
 }
 
 .topic-card-active {
@@ -1044,6 +1093,7 @@ ul {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
 }
 
 .topic-card h3,
@@ -1051,6 +1101,9 @@ ul {
   margin: 0;
   font-size: 18px;
   color: #183f3e;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .topic-card p,
@@ -1058,6 +1111,12 @@ ul {
   margin: 0;
   color: #566a68;
   line-height: 1.65;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .paper-meta {
@@ -1152,11 +1211,19 @@ ul {
 .topic-card-button h3 {
   font-size: 18px;
   color: #183f3e;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
 }
 
 .topic-card-button p {
   color: #566a68;
   line-height: 1.65;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .topic-card-actions-top {

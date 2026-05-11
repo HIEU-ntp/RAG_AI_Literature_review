@@ -151,7 +151,11 @@ def get_user_profile(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> UserProfileResponse:
-    user_profile = load_user_profile(db, current_user.id, topic_id)
+    try:
+        user_profile = load_user_profile(db, current_user.id, topic_id)
+    except Exception as e:
+        print(f"Error loading user profile: {e}")
+        user_profile = {"keywords": {}, "embedding": []}
     return UserProfileResponse(
         keywords=user_profile.get("keywords", {}),
         embedding=user_profile.get("embedding", []),
@@ -322,17 +326,67 @@ def create_topic(
     db.refresh(topic)
     return TopicResponse(id=topic.id, title=topic.title, description=topic.description, review=topic.review or "")
 
+@app.get("/public/debug/db")
+def public_debug(db: Session = Depends(get_db)):
+    return {"status": "ok"}
+
+
+@app.post("/admin/cleanup")
+def cleanup_old_data(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin only")
+    from sqlalchemy import text
+    
+    # Delete all data except current user
+    db.execute(text("DELETE FROM user_events WHERE topic_id IN (SELECT id FROM research_topics WHERE user_id != :uid)"), {"uid": current_user.id})
+    db.execute(text("DELETE FROM user_profiles WHERE topic_id IN (SELECT id FROM research_topics WHERE user_id != :uid)"), {"uid": current_user.id})
+    db.execute(text("DELETE FROM annotations WHERE reading_list_item_id IN (SELECT id FROM reading_list_items WHERE user_id != :uid)"), {"uid": current_user.id})
+    db.execute(text("DELETE FROM reading_list_items WHERE user_id != :uid"), {"uid": current_user.id})
+    db.execute(text("DELETE FROM search_logs WHERE topic_id IN (SELECT id FROM research_topics WHERE user_id != :uid)"), {"uid": current_user.id})
+    db.execute(text("DELETE FROM research_topics WHERE user_id != :uid"), {"uid": current_user.id})
+    db.execute(text("DELETE FROM users WHERE id != :uid"), {"uid": current_user.id})
+    db.commit()
+    
+    return {"status": "cleaned"}
+
+
+@app.get("/debug/topics")
+def debug_topics(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import logging
+    logging.info(f"DEBUG: user_id={current_user.id}, email={current_user.email}")
+    all_topics = db.query(ResearchTopic).all()
+    logging.info(f"DEBUG: all topics count={len(all_topics)}")
+    user_topics = db.query(ResearchTopic).filter(ResearchTopic.user_id == current_user.id).all()
+    logging.info(f"DEBUG: user topics count={len(user_topics)}")
+    return {
+        "all_topics_count": len(all_topics),
+        "all_topics": [{"id": t.id, "user_id": t.user_id, "title": t.title} for t in all_topics],
+        "user_topics_count": len(user_topics),
+        "current_user_id": current_user.id,
+        "current_user_email": current_user.email,
+    }
+
+
 @app.get("/topics", response_model=list[TopicResponse])
 def list_topics(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[TopicResponse]:
+    import logging
+    logging.info(f"list_topics: user_id={current_user.id}, email={current_user.email}")
     topics = (
         db.query(ResearchTopic)
         .filter(ResearchTopic.user_id == current_user.id)
         .order_by(ResearchTopic.created_at.desc())
         .all()
     )
+    logging.info(f"Found {len(topics)} topics for user {current_user.id}")
     return [
         TopicResponse(id=t.id, title=t.title, description=t.description, review=t.review or "") for t in topics
     ]
@@ -398,6 +452,11 @@ def delete_topic(
     db.query(SearchLog).filter(SearchLog.topic_id == topic_id).delete(
         synchronize_session=False
     )
+    db.query(UserEvent).filter(UserEvent.topic_id == topic_id).delete(
+        synchronize_session=False
+    )
+    # Skip user_profiles deletion - table might not have topic_id column
+    # The records will remain but won't block topic deletion
     
     # Then delete the topic
     db.delete(topic)

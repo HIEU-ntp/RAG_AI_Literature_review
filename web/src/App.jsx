@@ -42,6 +42,22 @@ export default function App() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [currentPage, setCurrentPage] = useState("home");
+  const [toast, setToast] = useState(null);
+
+  function showToast(message, type = "success") {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3000);
+  }
+
+  function setErrorWithToast(msg) {
+    setError(msg);
+    showToast(msg, "error");
+  }
+
+  function setNoticeWithToast(msg) {
+    setNotice(msg);
+    showToast(msg, "success");
+  }
 
   const [topics, setTopics] = useState([]);
   const [selectedTopicId, setSelectedTopicId] = useState(null);
@@ -80,6 +96,7 @@ export default function App() {
   const [isEditingReview, setIsEditingReview] = useState(false);
   const [editedReview, setEditedReview] = useState("");
   const [isSavingReview, setIsSavingReview] = useState(false);
+  const [expandedPapers, setExpandedPapers] = useState({});
 
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
@@ -106,7 +123,7 @@ export default function App() {
         setMe(profile);
         setError("");
       } catch (e) {
-        setError(e.message);
+        setErrorWithToast(e.message);
         logout();
       }
     })();
@@ -173,10 +190,10 @@ export default function App() {
           (item) => item.trim().toLowerCase() !== keyword.trim().toLowerCase()
         ),
       }));
-      setNotice(`Deleted keyword ${keyword} permanently`);
+      setNoticeWithToast(`Deleted keyword ${keyword} permanently`);
       await refreshUserProfile();
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     } finally {
       setIsLoading(false);
       setLoadingMessage("");
@@ -185,13 +202,18 @@ export default function App() {
 
   async function refreshTopics() {
     try {
+      console.log("Refreshing topics for user...");
+      // First check who we are
+      const me = await api("/auth/me", "GET", token);
+      console.log("Current user:", me);
       const data = await api("/topics", "GET", token);
+      console.log("Topics received:", data.length);
       setTopics(data);
       if (data.length > 0 && !selectedTopicId) {
         setSelectedTopicId(data[0].id);
       }
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     }
   }
 
@@ -203,7 +225,7 @@ export default function App() {
       setReadingItems(data);
       await refreshAnnotationKeywords();
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     }
   }
 
@@ -236,7 +258,7 @@ export default function App() {
         topicTitle: data.topic_title || selectedTopic?.title || "",
       });
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     } finally {
       setReviewLoading(false);
       setIsLoading(false);
@@ -258,7 +280,7 @@ export default function App() {
       });
       setUserDraft(draft);
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     }
   }
 
@@ -282,7 +304,7 @@ export default function App() {
         title: topicTitle,
         description: topicDescription,
       });
-      setNotice("Topic created");
+      setNoticeWithToast("Topic created");
       setTopicTitle("");
       setTopicDescription("");
       await refreshTopics();
@@ -290,7 +312,7 @@ export default function App() {
       setSelectedTopicId(newTopic.id);
       setCurrentPage("research");
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     } finally {
       setIsLoading(false);
       setLoadingMessage("");
@@ -301,11 +323,11 @@ export default function App() {
     if (!confirm("Delete this topic? This cannot be undone.")) return;
     try {
       await api(`/topics/${topicId}`, "DELETE", token);
-      setNotice("Topic deleted");
+      setNoticeWithToast("Topic deleted");
       if (selectedTopicId === topicId) setSelectedTopicId(null);
       await refreshTopics();
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     }
   }
 
@@ -326,13 +348,13 @@ export default function App() {
         title: editingTopicTitle,
         description: editingTopicDescription,
       });
-      setNotice("Topic updated");
+      setNoticeWithToast("Topic updated");
       setEditingTopicId(null);
       setEditingTopicTitle("");
       setEditingTopicDescription("");
       await refreshTopics();
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     } finally {
       setIsLoading(false);
       setLoadingMessage("");
@@ -379,7 +401,7 @@ export default function App() {
       setAiExtractedKeywords([]);
       setSelectedKeywords([]);
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     } finally {
       setIsSearching(false);
       setIsLoading(false);
@@ -415,6 +437,10 @@ export default function App() {
     setAiExtractedKeywords((prev) => prev.filter((k) => k !== keyword));
   }
 
+  function togglePaperExpand(paperId) {
+    setExpandedPapers((prev) => ({ ...prev, [paperId]: !prev[paperId] }));
+  }
+
   async function savePaper(item) {
     try {
       setIsLoading(true);
@@ -423,13 +449,10 @@ export default function App() {
         topic_id: selectedTopicId,
         ...item,
       });
-      setNotice("Paper saved to reading list");
-      await refreshReadingList();
+      setNoticeWithToast("Paper saved to reading list");
+await refreshReadingList();
     } catch (e) {
-      setError(e.message);
-    } finally {
-      setIsLoading(false);
-      setLoadingMessage("");
+      setErrorWithToast(e.message);
     }
   }
 
@@ -441,7 +464,7 @@ export default function App() {
       setAnnotationsDraft((prev) => ({ ...prev, [itemId]: "" }));
       await refreshReadingList();
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     }
   }
 
@@ -458,7 +481,7 @@ export default function App() {
       link.click();
       URL.revokeObjectURL(link.href);
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     }
   }
 
@@ -466,26 +489,26 @@ export default function App() {
     try {
       const payload = userDraft[userId];
       await api(`/admin/users/${userId}`, "PATCH", token, payload);
-      setNotice("User updated");
+      setNoticeWithToast("User updated");
       await refreshUsers();
       const profile = await api("/auth/me", "GET", token);
       setMe(profile);
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     }
   }
 
   async function deleteUser(userId) {
     if (!confirmDelete[userId]) {
-      setError("Tick confirm delete first");
+      setErrorWithToast("Tick confirm delete first");
       return;
     }
     try {
       await api(`/admin/users/${userId}`, "DELETE", token);
-      setNotice("User deleted");
+      setNoticeWithToast("User deleted");
       await refreshUsers();
     } catch (e) {
-      setError(e.message);
+      setErrorWithToast(e.message);
     }
   }
 
@@ -529,8 +552,11 @@ export default function App() {
           ))}
         </nav>
 
-        {error && <div className="alert alert-error">{error}</div>}
-        {notice && <div className="alert alert-success">{notice}</div>}
+        {toast && (
+          <div className={`toast toast-${toast.type}`}>
+            {toast.message}
+          </div>
+        )}
 
         {isLoading && (
           <div className="loading-notification">
@@ -851,7 +877,7 @@ export default function App() {
                     <button
                       key={topic.id}
                       className={selectedTopicId === topic.id ? "topic-card topic-card-button active" : "topic-card topic-card-button"}
-                      onClick={() => { setSelectedTopicId(topic.id); setCurrentPage("research"); }}
+onClick={() => setSelectedTopicId(topic.id)}
                     >
                       <h3>{topic.title}</h3>
                       <p>{topic.description || "No description"}</p>
@@ -901,10 +927,10 @@ export default function App() {
                               const result = await api(`/topics/${selectedTopicId}/review`, "PUT", token, { review: editedReview });
                               setReviewText(result.review);
                               setIsEditingReview(false);
-                              setNotice("Review saved and enhanced!");
+                              setNoticeWithToast("Review saved and enhanced!");
                               refreshTopics();
                             } catch (e) {
-                              setError(e.message);
+                              setErrorWithToast(e.message);
                             } finally {
                               setIsSavingReview(false);
                             }
@@ -963,7 +989,51 @@ export default function App() {
                           </a>
                         )}
                       </div>
-                      <p style={{ fontSize: "0.85rem", color: "#555" }}>{item.abstract || item.relevance_summary || "No abstract available"}</p>
+                      <div style={{ fontSize: "0.85rem", color: "#555", lineHeight: "1.5" }}>
+                        {(item.abstract || item.relevance_summary || "No abstract available").length > 200 ? (
+                          expandedPapers[item.id] ? (
+                            <>
+                              <span>{item.abstract || item.relevance_summary}</span>
+                              <button 
+                                onClick={() => togglePaperExpand(item.id)}
+                                style={{ 
+                                  background: "none", 
+                                  border: "none", 
+                                  color: "#183f3e", 
+                                  cursor: "pointer", 
+                                  padding: "0",
+                                  marginLeft: "4px",
+                                  fontSize: "0.85rem",
+                                  fontWeight: 500
+                                }}
+                              >
+                                read less
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <span>{(item.abstract || item.relevance_summary).slice(0, 200)}...</span>
+                              <button 
+                                onClick={() => togglePaperExpand(item.id)}
+                                style={{ 
+                                  background: "none", 
+                                  border: "none", 
+                                  color: "#183f3e", 
+                                  cursor: "pointer", 
+                                  padding: "0",
+                                  marginLeft: "4px",
+                                  fontSize: "0.85rem",
+                                  fontWeight: 500
+                                }}
+                              >
+                                read more
+                              </button>
+                            </>
+                          )
+                        ) : (
+                          <span>{item.abstract || item.relevance_summary || "No abstract available"}</span>
+                        )}
+                      </div>
                       <textarea
                         className="field field-textarea"
                         rows={3}
