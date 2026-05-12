@@ -213,6 +213,9 @@ export default function App() {
   const [queryPlanApproved, setQueryPlanApproved] = useState(false);
   const [clarifyingSnapshotAtPlan, setClarifyingSnapshotAtPlan] = useState({});
   const [enabledVariantIndices, setEnabledVariantIndices] = useState([]);
+  const [searchHistory, setSearchHistory] = useState([]);
+  const [selectedSearchRun, setSelectedSearchRun] = useState(null);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
   const selectedTopic = useMemo(
     () => topics.find((t) => t.id === selectedTopicId) || null,
@@ -225,6 +228,31 @@ export default function App() {
   );
 
   const excludedKeywords = selectedTopicId ? excludedKeywordsByTopic[selectedTopicId] || [] : [];
+
+  async function loadSearchHistory() {
+    if (!selectedTopicId || !token) return;
+    setIsLoadingHistory(true);
+    try {
+      const data = await api("/search-history", "GET", token, null, {
+        topic_id: String(selectedTopicId),
+        limit: "30",
+      });
+      setSearchHistory(data || []);
+    } catch (err) {
+      setErrorWithToast(err.message || "Failed to load search history");
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }
+
+  async function openSearchRun(searchRunId) {
+    try {
+      const data = await api(`/search-history/${searchRunId}`, "GET", token);
+      setSelectedSearchRun(data);
+    } catch (err) {
+      setErrorWithToast(err.message || "Failed to open search run");
+    }
+  }
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -245,6 +273,7 @@ export default function App() {
     setQueryPlanApproved(false);
     setClarifyingSnapshotAtPlan({});
     setEnabledVariantIndices([]);
+    setSelectedSearchRun(null);
   }, [searchMode, selectedTopicId, paperContextId, relationTypesSig]);
 
   useEffect(() => {
@@ -300,6 +329,7 @@ export default function App() {
     if (!token || !selectedTopicId) return;
     refreshUserProfile();
     refreshAnnotationKeywords();
+    loadSearchHistory();
   }, [token, selectedTopicId]);
 
   async function refreshUserProfile() {
@@ -716,10 +746,12 @@ export default function App() {
       });
       setResults(data.results || []);
       setLastSearchMeta({
+        search_run_id: data.search_run_id ?? null,
         search_mode: data.search_mode,
         warnings: data.warnings || [],
         query_plan: data.query_plan || null,
       });
+      await loadSearchHistory();
       setAiExtractedKeywords([]);
       setSelectedKeywords([]);
     } catch (e) {
@@ -803,6 +835,7 @@ export default function App() {
     try {
       await api("/reading-list/save", "POST", token, {
         topic_id: selectedTopicId,
+        search_run_id: lastSearchMeta?.search_run_id ?? null,
         ...item,
       });
       setNoticeWithToast("Paper saved to reading list");
@@ -1407,6 +1440,110 @@ export default function App() {
                         ))}
                       </div>
                     </div>
+                  )}
+                  <section className="panel" style={{ marginTop: 16 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <h3 style={{ margin: 0 }}>Search History</h3>
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        onClick={loadSearchHistory}
+                        disabled={isLoadingHistory || !selectedTopicId}
+                      >
+                        {isLoadingHistory ? "Loading..." : "Refresh"}
+                      </button>
+                    </div>
+                    {searchHistory.length === 0 ? (
+                      <p style={{ color: "#607473" }}>No search history yet.</p>
+                    ) : (
+                      <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+                        {searchHistory.map((run) => (
+                          <button
+                            type="button"
+                            key={run.id}
+                            className="button button-secondary"
+                            onClick={() => openSearchRun(run.id)}
+                            style={{ textAlign: "left", justifyContent: "flex-start" }}
+                          >
+                            <div>
+                              <div><strong>{run.query}</strong></div>
+                              <div style={{ fontSize: 12, color: "#607473" }}>
+                                {run.search_mode} · {run.status} · {run.result_count} results · {run.latency_ms} ms
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                  {selectedSearchRun && (
+                    <section className="panel" style={{ marginTop: 16 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <h3 style={{ margin: 0 }}>Search Trace</h3>
+                        <button type="button" className="button button-secondary" onClick={() => setSelectedSearchRun(null)}>Close</button>
+                      </div>
+                      <p style={{ color: "#607473" }}>
+                        <strong>Query:</strong> {selectedSearchRun.query}<br />
+                        <strong>Mode:</strong> {selectedSearchRun.search_mode}<br />
+                        <strong>Status:</strong> {selectedSearchRun.status}<br />
+                        <strong>Latency:</strong> {selectedSearchRun.latency_ms} ms
+                      </p>
+                      {selectedSearchRun.query_plan && (
+                        <details open>
+                          <summary><strong>Query plan</strong></summary>
+                          <pre style={{ whiteSpace: "pre-wrap" }}>
+                            {JSON.stringify(selectedSearchRun.query_plan, null, 2)}
+                          </pre>
+                        </details>
+                      )}
+                      <details open>
+                        <summary><strong>Variant traces</strong></summary>
+                        <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                          {(selectedSearchRun.variant_traces || []).map((t) => (
+                            <div key={t.id} style={{ border: "1px solid #d8e2df", borderRadius: 8, padding: 8 }}>
+                              <div><strong>{t.query_variant}</strong></div>
+                              <div style={{ fontSize: 12, color: "#607473" }}>
+                                {t.provider} · {t.variant_type} · raw {t.raw_candidate_count} · filtered {t.filtered_candidate_count} · deduped {t.deduped_candidate_count} · {t.latency_ms} ms
+                              </div>
+                              {t.error && <div style={{ color: "#b91c1c" }}>{t.error}</div>}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                      <details>
+                        <summary><strong>Returned results</strong></summary>
+                        <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                          {(selectedSearchRun.results || []).map((r) => (
+                            <div key={r.id} style={{ border: "1px solid #d8e2df", borderRadius: 8, padding: 8 }}>
+                              <div><strong>#{r.rank} — {r.title}</strong></div>
+                              <div style={{ fontSize: 12, color: "#607473" }}>
+                                {r.provider} · {r.year} · score {r.relevance_score}
+                              </div>
+                              <details>
+                                <summary>Score breakdown</summary>
+                                <pre style={{ whiteSpace: "pre-wrap" }}>
+                                  {JSON.stringify(r.score_breakdown, null, 2)}
+                                </pre>
+                              </details>
+                              <details>
+                                <summary>Matched query variants</summary>
+                                <pre style={{ whiteSpace: "pre-wrap" }}>
+                                  {JSON.stringify(r.matched_query_variants, null, 2)}
+                                </pre>
+                              </details>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                      {(selectedSearchRun.llm_traces || []).length > 0 && (
+                        <details>
+                          <summary><strong>LLM traces</strong></summary>
+                          <pre style={{ whiteSpace: "pre-wrap" }}>
+                            {JSON.stringify(selectedSearchRun.llm_traces, null, 2)}
+                          </pre>
+                        </details>
+                      )}
+                    </section>
                   )}
                   <div className="search-hint">Semantic search is scoped to the selected topic and returns ranked papers.</div>
                 </>
