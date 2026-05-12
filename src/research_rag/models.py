@@ -22,6 +22,7 @@ class User(Base):
     profile: Mapped["UserProfile | None"] = relationship(back_populates="user")
     paper_contexts: Mapped[list["PaperContext"]] = relationship(back_populates="user")
     query_plan_logs: Mapped[list["QueryPlanLog"]] = relationship(back_populates="user")
+    search_runs: Mapped[list["SearchRun"]] = relationship(back_populates="user")
 
 
 class ResearchTopic(Base):
@@ -37,6 +38,7 @@ class ResearchTopic(Base):
     user: Mapped[User] = relationship(back_populates="topics")
     searches: Mapped[list["SearchLog"]] = relationship(back_populates="topic")
     reading_items: Mapped[list["ReadingListItem"]] = relationship(back_populates="topic")
+    search_runs: Mapped[list["SearchRun"]] = relationship(back_populates="topic")
 
 
 class SearchLog(Base):
@@ -96,6 +98,9 @@ class UserEvent(Base):
     event_type: Mapped[str] = mapped_column(String(64), index=True)
     weight: Mapped[float] = mapped_column(Float, default=0.0)
     query: Mapped[str] = mapped_column(Text, default="")
+    search_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("search_runs.id"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
     user: Mapped[User] = relationship(back_populates="events")
@@ -159,3 +164,138 @@ class QueryPlanLog(Base):
 
     user: Mapped[User] = relationship(back_populates="query_plan_logs")
     topic: Mapped[ResearchTopic] = relationship()
+    search_runs: Mapped[list["SearchRun"]] = relationship(back_populates="query_plan_log")
+
+
+class SearchRun(Base):
+    __tablename__ = "search_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+
+    query: Mapped[str] = mapped_column(Text)
+    search_mode: Mapped[str] = mapped_column(String(64), default="simple_live", index=True)
+
+    # Full request payload, serialized as JSON text.
+    request_json: Mapped[str] = mapped_column(Text, default="{}")
+
+    # Optional links.
+    query_plan_log_id: Mapped[int | None] = mapped_column(
+        ForeignKey("query_plan_logs.id"), nullable=True, index=True
+    )
+    paper_context_id: Mapped[int | None] = mapped_column(
+        ForeignKey("paper_contexts.id"), nullable=True, index=True
+    )
+
+    status: Mapped[str] = mapped_column(String(32), default="running", index=True)
+    warnings_json: Mapped[str] = mapped_column(Text, default="[]")
+    error: Mapped[str] = mapped_column(Text, default="")
+
+    result_count: Mapped[int] = mapped_column(Integer, default=0)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="search_runs")
+    topic: Mapped[ResearchTopic] = relationship(back_populates="search_runs")
+    query_plan_log: Mapped[QueryPlanLog | None] = relationship(back_populates="search_runs")
+    results: Mapped[list["SearchResultLog"]] = relationship(
+        back_populates="search_run", cascade="all, delete-orphan"
+    )
+    variant_traces: Mapped[list["QueryVariantTrace"]] = relationship(
+        back_populates="search_run", cascade="all, delete-orphan"
+    )
+    llm_traces: Mapped[list["LLMTrace"]] = relationship(
+        back_populates="search_run", cascade="all, delete-orphan"
+    )
+
+
+class SearchResultLog(Base):
+    __tablename__ = "search_result_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    search_run_id: Mapped[int] = mapped_column(ForeignKey("search_runs.id"), index=True)
+
+    rank: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    provider: Mapped[str] = mapped_column(String(64), default="", index=True)
+    provider_id: Mapped[str] = mapped_column(String(255), default="", index=True)
+
+    title: Mapped[str] = mapped_column(Text, default="")
+    abstract: Mapped[str] = mapped_column(Text, default="")
+    year: Mapped[str] = mapped_column(String(32), default="")
+    authors: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str] = mapped_column(Text, default="")
+    venue: Mapped[str] = mapped_column(String(255), default="")
+    citation_bibtex: Mapped[str] = mapped_column(Text, default="")
+
+    relevance_score: Mapped[float] = mapped_column(Float, default=0.0)
+    relevance_summary: Mapped[str] = mapped_column(Text, default="")
+
+    matched_chunk: Mapped[str] = mapped_column(Text, default="")
+    matched_chunk_count: Mapped[int] = mapped_column(Integer, default=0)
+
+    # Serialized JSON text.
+    score_breakdown_json: Mapped[str] = mapped_column(Text, default="{}")
+    matched_query_variants_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+    search_run: Mapped[SearchRun] = relationship(back_populates="results")
+
+
+class QueryVariantTrace(Base):
+    __tablename__ = "query_variant_traces"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    search_run_id: Mapped[int] = mapped_column(ForeignKey("search_runs.id"), index=True)
+
+    query_variant: Mapped[str] = mapped_column(Text)
+    variant_type: Mapped[str] = mapped_column(String(64), default="expanded", index=True)
+    priority: Mapped[float] = mapped_column(Float, default=0.0)
+
+    # Examples: semantic_scholar, arxiv, live_combined, qdrant, paper_profile_seed, fallback.
+    provider: Mapped[str] = mapped_column(String(64), default="live_combined", index=True)
+
+    raw_candidate_count: Mapped[int] = mapped_column(Integer, default=0)
+    filtered_candidate_count: Mapped[int] = mapped_column(Integer, default=0)
+    deduped_candidate_count: Mapped[int] = mapped_column(Integer, default=0)
+
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+    search_run: Mapped[SearchRun] = relationship(back_populates="variant_traces")
+
+
+class LLMTrace(Base):
+    __tablename__ = "llm_traces"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    # search_run_id is nullable because /query-plan preview may happen before /search.
+    search_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("search_runs.id"), nullable=True, index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    topic_id: Mapped[int | None] = mapped_column(ForeignKey("research_topics.id"), nullable=True, index=True)
+
+    # Examples: query_planning, paper_profile_extraction, relevance_summary, literature_review.
+    stage: Mapped[str] = mapped_column(String(64), default="", index=True)
+    model: Mapped[str] = mapped_column(String(128), default="")
+
+    input_json: Mapped[str] = mapped_column(Text, default="{}")
+    output_json: Mapped[str] = mapped_column(Text, default="{}")
+
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+    search_run: Mapped[SearchRun | None] = relationship(back_populates="llm_traces")
