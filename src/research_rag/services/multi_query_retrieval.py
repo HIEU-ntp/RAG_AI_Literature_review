@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Optional
+
+from sqlalchemy.orm import Session
 
 from ..clients.openai_client import embed_text, embed_texts
 from ..schemas import PaperProfile, QueryPlan
@@ -14,6 +17,7 @@ from ..services.search_scoring import (
     paper_profile_to_search_text,
     score_variant_components,
 )
+from ..services.search_tracing import log_variant_trace
 
 _log = logging.getLogger(__name__)
 
@@ -58,12 +62,16 @@ def planned_multi_query_search(
     ai_extracted_keywords: Optional[list[str]] = None,
     topic_profile: Optional[dict] = None,
     relation_types: Optional[list[str]] = None,
+    db: Optional[Session] = None,
+    search_run_id: Optional[int] = None,
 ) -> list[dict]:
     pool: dict[str, dict] = {}
 
     ordered_variants = sorted(query_plan.query_variants, key=lambda v: v.priority, reverse=True)
 
     for variant in ordered_variants:
+        start_ms = int(time.time() * 1000)
+        before_pool_size = len(pool)
         try:
             candidates = live_candidate_search(
                 query=variant.query,
@@ -72,12 +80,27 @@ def planned_multi_query_search(
                 append_topic_description=False,
             )
         except Exception as e:
+            if db is not None and search_run_id is not None:
+                log_variant_trace(
+                    db,
+                    search_run_id=search_run_id,
+                    query_variant=variant.query,
+                    variant_type=variant.type,
+                    priority=variant.priority,
+                    provider="live_combined",
+                    latency_ms=int(time.time() * 1000) - start_ms,
+                    error=str(e),
+                )
             print(f"Warning: Query variant '{variant.query}' failed: {e}")
             continue
+
+        raw_count = len(candidates or [])
+        filtered_count = 0
 
         for candidate in candidates:
             if contains_excluded_terms(candidate, excluded_keywords):
                 continue
+            filtered_count += 1
             key = paper_dedupe_key(candidate)
             match_entry = {
                 "query": variant.query,
@@ -100,8 +123,24 @@ def planned_multi_query_search(
                     entry["abstract"] = nab
                 entry.setdefault("matched_query_variants", []).append(match_entry)
 
+        if db is not None and search_run_id is not None:
+            log_variant_trace(
+                db,
+                search_run_id=search_run_id,
+                query_variant=variant.query,
+                variant_type=variant.type,
+                priority=variant.priority,
+                provider="live_combined",
+                raw_candidate_count=raw_count,
+                filtered_candidate_count=filtered_count,
+                deduped_candidate_count=max(0, len(pool) - before_pool_size),
+                latency_ms=int(time.time() * 1000) - start_ms,
+            )
+
     if paper_profile is not None and search_mode in ("paper_aware", "hybrid"):
         for seed_query in paper_profile_seed_queries(paper_profile, max_queries=3):
+            start_ms = int(time.time() * 1000)
+            before_pool_size = len(pool)
             try:
                 pc_candidates = live_candidate_search(
                     query=seed_query,
@@ -110,11 +149,27 @@ def planned_multi_query_search(
                     append_topic_description=False,
                 )
             except Exception as e:
+                if db is not None and search_run_id is not None:
+                    log_variant_trace(
+                        db,
+                        search_run_id=search_run_id,
+                        query_variant=seed_query,
+                        variant_type="paper_profile_seed",
+                        priority=0.85,
+                        provider="live_combined",
+                        latency_ms=int(time.time() * 1000) - start_ms,
+                        error=str(e),
+                    )
                 print(f"Warning: Paper profile seed query '{seed_query[:60]}' failed: {e}")
                 continue
+            
+            raw_count = len(pc_candidates or [])
+            filtered_count = 0
+            
             for candidate in pc_candidates or []:
                 if contains_excluded_terms(candidate, excluded_keywords):
                     continue
+                filtered_count += 1
                 key = paper_dedupe_key(candidate)
                 match_entry = {
                     "query": seed_query,
@@ -138,10 +193,25 @@ def planned_multi_query_search(
                     if len(nab) > len(eab):
                         entry["abstract"] = nab
                     entry.setdefault("matched_query_variants", []).append(match_entry)
+            
+            if db is not None and search_run_id is not None:
+                log_variant_trace(
+                    db,
+                    search_run_id=search_run_id,
+                    query_variant=seed_query,
+                    variant_type="paper_profile_seed",
+                    priority=0.85,
+                    provider="live_combined",
+                    raw_candidate_count=raw_count,
+                    filtered_candidate_count=filtered_count,
+                    deduped_candidate_count=max(0, len(pool) - before_pool_size),
+                    latency_ms=int(time.time() * 1000) - start_ms,
+                )
 
     if not pool:
         first_variant = query_plan.query_variants[0] if query_plan.query_variants else None
         fallback_q = first_variant.query if first_variant else original_query
+        start_ms = int(time.time() * 1000)
         try:
             fb_candidates = live_candidate_search(
                 query=fallback_q,
@@ -150,11 +220,27 @@ def planned_multi_query_search(
                 append_topic_description=True,
             )
         except Exception as e:
+            if db is not None and search_run_id is not None:
+                log_variant_trace(
+                    db,
+                    search_run_id=search_run_id,
+                    query_variant=fallback_q,
+                    variant_type="fallback",
+                    priority=float(first_variant.priority if first_variant else 1.0),
+                    provider="live_combined",
+                    latency_ms=int(time.time() * 1000) - start_ms,
+                    error=str(e),
+                )
             print(f"Warning: Fallback query failed: {e}")
             fb_candidates = []
+        
+        raw_count = len(fb_candidates or [])
+        filtered_count = 0
+        
         for candidate in fb_candidates or []:
             if contains_excluded_terms(candidate, excluded_keywords):
                 continue
+            filtered_count += 1
             key = paper_dedupe_key(candidate)
             match_entry = {
                 "query": fallback_q,
@@ -176,6 +262,20 @@ def planned_multi_query_search(
                 if len(nab) > len(eab):
                     entry["abstract"] = nab
                 entry.setdefault("matched_query_variants", []).append(match_entry)
+        
+        if db is not None and search_run_id is not None:
+            log_variant_trace(
+                db,
+                search_run_id=search_run_id,
+                query_variant=fallback_q,
+                variant_type="fallback",
+                priority=float(first_variant.priority if first_variant else 1.0),
+                provider="live_combined",
+                raw_candidate_count=raw_count,
+                filtered_candidate_count=filtered_count,
+                deduped_candidate_count=len(pool),
+                latency_ms=int(time.time() * 1000) - start_ms,
+            )
 
     profile_embedding: list[float] | None = None
     if paper_profile is not None and search_mode in ("paper_aware", "hybrid"):
@@ -247,6 +347,8 @@ def hybrid_planned_search(
     ai_extracted_keywords: Optional[list[str]] = None,
     topic_profile: Optional[dict] = None,
     relation_types: Optional[list[str]] = None,
+    db: Optional[Session] = None,
+    search_run_id: Optional[int] = None,
 ) -> list[dict]:
     live = planned_multi_query_search(
         query_plan=query_plan,
@@ -263,6 +365,8 @@ def hybrid_planned_search(
         ai_extracted_keywords=ai_extracted_keywords,
         topic_profile=topic_profile,
         relation_types=relation_types,
+        db=db,
+        search_run_id=search_run_id,
     )
 
     indexed: list[dict] = []
