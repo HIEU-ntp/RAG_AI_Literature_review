@@ -374,30 +374,60 @@ def hybrid_planned_search(
         from ..services.retrieval import rag_search
 
         for v in query_plan.query_variants[:4]:
-            hits = rag_search(
-                v.query,
-                topic_description,
-                top_k=max(8, max_candidates_per_query // 2),
-                user_profile=topic_profile if use_personalization else None,
-                user_id=user_id,
-                topic_id=topic_id,
-            )
-            for h in hits:
-                ih = dict(h)
-                rs = float(ih.get("relevance_score", 0) or 0)
-                if rs <= 1.0:
-                    rs = rs * 100
-                ih["relevance_score"] = rs
-                ih["matched_query_variants"] = [
-                    {
-                        "query": v.query,
-                        "type": "qdrant",
-                        "facet": "indexed",
-                        "priority": v.priority,
-                        "score": rs,
-                    }
-                ]
-                indexed.append(ih)
+            start_ms = int(time.time() * 1000)
+            try:
+                hits = rag_search(
+                    v.query,
+                    topic_description,
+                    top_k=max(8, max_candidates_per_query // 2),
+                    user_profile=topic_profile if use_personalization else None,
+                    user_id=user_id,
+                    topic_id=topic_id,
+                )
+                nhits = len(hits or [])
+                for h in hits:
+                    ih = dict(h)
+                    rs = float(ih.get("relevance_score", 0) or 0)
+                    if rs <= 1.0:
+                        rs = rs * 100
+                    ih["relevance_score"] = rs
+                    ih["matched_query_variants"] = [
+                        {
+                            "query": v.query,
+                            "type": "qdrant",
+                            "facet": "indexed",
+                            "priority": v.priority,
+                            "score": rs,
+                        }
+                    ]
+                    indexed.append(ih)
+                if db is not None and search_run_id is not None:
+                    log_variant_trace(
+                        db,
+                        search_run_id=search_run_id,
+                        query_variant=v.query,
+                        variant_type="qdrant",
+                        priority=v.priority,
+                        provider="qdrant",
+                        raw_candidate_count=nhits,
+                        filtered_candidate_count=nhits,
+                        deduped_candidate_count=nhits,
+                        latency_ms=int(time.time() * 1000) - start_ms,
+                    )
+            except Exception as exc:
+                if db is not None and search_run_id is not None:
+                    log_variant_trace(
+                        db,
+                        search_run_id=search_run_id,
+                        query_variant=v.query,
+                        variant_type="qdrant",
+                        priority=v.priority,
+                        provider="qdrant",
+                        latency_ms=int(time.time() * 1000) - start_ms,
+                        error=str(exc),
+                    )
+                qprev = v.query[:48] + ("..." if len(v.query) > 48 else "")
+                print(f"Hybrid Qdrant variant failed ({qprev}): {exc}")
     except Exception as exc:
         print(f"Hybrid indexed leg failed: {exc}")
 
