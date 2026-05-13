@@ -1487,6 +1487,12 @@ export default function App() {
                         <strong>Mode:</strong> {selectedSearchRun.search_mode}<br />
                         <strong>Status:</strong> {selectedSearchRun.status}<br />
                         <strong>Latency:</strong> {selectedSearchRun.latency_ms} ms
+                        {selectedSearchRun.error ? (
+                          <>
+                            <br />
+                            <span style={{ color: "#b91c1c" }}><strong>Error:</strong> {selectedSearchRun.error}</span>
+                          </>
+                        ) : null}
                       </p>
                       {selectedSearchRun.query_plan && (
                         <details open>
