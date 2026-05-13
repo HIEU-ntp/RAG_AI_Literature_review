@@ -104,3 +104,20 @@ engine = None
 def init_engine():
     global engine
     engine, _ = _init_db()
+
+
+def reset_db_engine() -> None:
+    global _engine, _SessionLocal, engine
+    if _engine is not None:
+        try:
+            _engine.dispose()
+        except Exception:
+            pass
+    _engine = None
+    _SessionLocal = None
+    engine = None
+
+
+def get_session_factory():
+    _, SessionLocal = _init_db()
+    return SessionLocal
