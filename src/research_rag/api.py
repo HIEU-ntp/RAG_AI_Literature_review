@@ -467,18 +467,153 @@ def cleanup_old_data(
 ):
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Admin only")
-    from sqlalchemy import text
-    
-    # Delete all data except current user
-    db.execute(text("DELETE FROM user_events WHERE topic_id IN (SELECT id FROM research_topics WHERE user_id != :uid)"), {"uid": current_user.id})
-    db.execute(text("DELETE FROM user_profiles WHERE topic_id IN (SELECT id FROM research_topics WHERE user_id != :uid)"), {"uid": current_user.id})
-    db.execute(text("DELETE FROM annotations WHERE reading_list_item_id IN (SELECT id FROM reading_list_items WHERE user_id != :uid)"), {"uid": current_user.id})
-    db.execute(text("DELETE FROM reading_list_items WHERE user_id != :uid"), {"uid": current_user.id})
-    db.execute(text("DELETE FROM search_logs WHERE topic_id IN (SELECT id FROM research_topics WHERE user_id != :uid)"), {"uid": current_user.id})
-    db.execute(text("DELETE FROM research_topics WHERE user_id != :uid"), {"uid": current_user.id})
-    db.execute(text("DELETE FROM users WHERE id != :uid"), {"uid": current_user.id})
+
+    params = {"uid": current_user.id}
+
+    db.execute(
+        text(
+            """
+            DELETE FROM search_result_logs
+            WHERE search_run_id IN (
+                SELECT id FROM search_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM query_variant_traces
+            WHERE search_run_id IN (
+                SELECT id FROM search_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM llm_traces
+            WHERE search_run_id IN (
+                SELECT id FROM search_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM llm_traces
+            WHERE user_id != :uid
+               OR topic_id IN (
+                    SELECT id FROM research_topics WHERE user_id != :uid
+               )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM user_events
+            WHERE user_id != :uid
+               OR topic_id IN (
+                    SELECT id FROM research_topics WHERE user_id != :uid
+               )
+               OR search_run_id IN (
+                    SELECT id FROM search_runs WHERE user_id != :uid
+               )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM search_runs
+            WHERE user_id != :uid
+               OR topic_id IN (
+                    SELECT id FROM research_topics WHERE user_id != :uid
+               )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM user_profiles
+            WHERE user_id != :uid
+               OR topic_id IN (
+                    SELECT id FROM research_topics WHERE user_id != :uid
+               )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM annotations
+            WHERE reading_list_item_id IN (
+                SELECT id FROM reading_list_items WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text("DELETE FROM reading_list_items WHERE user_id != :uid"),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM search_logs
+            WHERE topic_id IN (
+                SELECT id FROM research_topics WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM query_plan_logs
+            WHERE user_id != :uid
+               OR topic_id IN (
+                    SELECT id FROM research_topics WHERE user_id != :uid
+               )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM paper_contexts
+            WHERE user_id != :uid
+               OR topic_id IN (
+                    SELECT id FROM research_topics WHERE user_id != :uid
+               )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text("DELETE FROM research_topics WHERE user_id != :uid"),
+        params,
+    )
+    db.execute(
+        text("DELETE FROM users WHERE id != :uid"),
+        params,
+    )
     db.commit()
-    
+
     return {"status": "cleaned"}
 
 
