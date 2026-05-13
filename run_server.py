@@ -3,9 +3,10 @@ import os
 import sys
 import uvicorn
 
-# Set working directory
-os.chdir('/Users/dominhhieu/VinUni/Group121/A20-App-121')
-sys.path.insert(0, '/Users/dominhhieu/VinUni/Group121/A20-App-121')
+# Set working directory to project root
+project_root = os.path.dirname(os.path.abspath(__file__))
+os.chdir(project_root)
+sys.path.insert(0, project_root)
 
 if __name__ == "__main__":
     uvicorn.run(
