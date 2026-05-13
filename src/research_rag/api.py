@@ -1009,9 +1009,26 @@ def search_topic(
                 matched_query_variants=list(item.get("matched_query_variants") or []),
             )
         )
-    
-    # Log search results
-    result_dicts = [p.model_dump() for p in paper_results]
+
+    if query_plan_out is not None:
+        log_llm_trace(
+            db,
+            search_run_id=search_run.id,
+            user_id=current_user.id,
+            topic_id=topic.id,
+            stage="query_planning_search",
+            model=settings.openai_chat_model,
+            input_data={
+                "query": payload.query,
+                "search_mode": effective_mode,
+                "paper_context_id": payload.paper_context_id,
+                "relation_types": [str(x) for x in (payload.relation_types or [])],
+                "used_override": payload.query_plan_override is not None,
+            },
+            output_data=query_plan_out.model_dump(),
+        )
+
+    result_dicts = [p.model_dump(mode="json") for p in paper_results]
     log_search_results(db, search_run_id=search_run.id, results=result_dicts)
     
     # Finish the search run
