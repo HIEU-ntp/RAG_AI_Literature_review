@@ -322,3 +322,164 @@ def test_delete_topic_removes_search_runs(client):
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+def test_admin_cleanup_removes_search_runs_and_trace_tables(client):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+    from research_rag.models import (
+        LLMTrace,
+        PaperContext,
+        QueryPlanLog,
+        QueryVariantTrace,
+        ResearchTopic,
+        SearchResultLog,
+        SearchRun,
+        User,
+        UserEvent,
+    )
+
+    db = _session()
+    try:
+        admin = User(
+            email="admincleanup@example.com",
+            full_name="Admin",
+            password_hash="h",
+            is_admin=True,
+            is_active=True,
+        )
+        db.add(admin)
+        db.flush()
+
+        other = User(
+            email="othercleanup@example.com",
+            full_name="Other",
+            password_hash="h",
+            is_admin=False,
+            is_active=True,
+        )
+        db.add(other)
+        db.flush()
+
+        topic = ResearchTopic(
+            user_id=other.id,
+            title="Topic to delete",
+            description="Cleanup removes this topic.",
+        )
+        db.add(topic)
+        db.flush()
+
+        qp = QueryPlanLog(
+            user_id=other.id,
+            topic_id=topic.id,
+            plan_json="{}",
+            original_query="agentic search",
+            search_mode="llm_text",
+        )
+        db.add(qp)
+        db.flush()
+
+        pc = PaperContext(
+            user_id=other.id,
+            topic_id=topic.id,
+            filename="paper.pdf",
+            extracted_text="extracted",
+            paper_profile_json="{}",
+        )
+        db.add(pc)
+        db.flush()
+
+        run = SearchRun(
+            user_id=other.id,
+            topic_id=topic.id,
+            query="agentic search",
+            search_mode="llm_text",
+            request_json="{}",
+            query_plan_log_id=qp.id,
+            paper_context_id=pc.id,
+            status="completed",
+            result_count=1,
+            latency_ms=1,
+            started_at=datetime.now(timezone.utc),
+            finished_at=datetime.now(timezone.utc),
+        )
+        db.add(run)
+        db.flush()
+
+        db.add(
+            SearchResultLog(
+                search_run_id=run.id,
+                rank=1,
+                provider="semantic_scholar",
+                provider_id="paper-1",
+                title="Result Paper",
+                abstract="",
+                year="2025",
+                relevance_score=0.9,
+                score_breakdown_json="{}",
+                matched_query_variants_json="[]",
+            )
+        )
+        db.add(
+            QueryVariantTrace(
+                search_run_id=run.id,
+                query_variant="agentic search",
+                variant_type="expanded",
+                priority=1.0,
+                provider="semantic_scholar",
+                raw_candidate_count=10,
+                filtered_candidate_count=5,
+                deduped_candidate_count=5,
+                latency_ms=123,
+                error="",
+            )
+        )
+        db.add(
+            LLMTrace(
+                search_run_id=run.id,
+                user_id=other.id,
+                topic_id=topic.id,
+                stage="query_planning_search",
+                model="test-model",
+                input_json="{}",
+                output_json="{}",
+                latency_ms=50,
+            )
+        )
+        db.add(
+            UserEvent(
+                user_id=other.id,
+                topic_id=topic.id,
+                search_run_id=run.id,
+                event_type="search",
+                weight=1.0,
+                query="agentic search",
+            )
+        )
+        run_id = run.id
+        other_id = other.id
+        db.commit()
+
+        app.dependency_overrides[get_current_user] = lambda: admin
+        try:
+            response = client.post("/admin/cleanup")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "cleaned"
+
+        db.expire_all()
+        assert db.query(SearchResultLog).filter(SearchResultLog.search_run_id == run_id).count() == 0
+        assert db.query(QueryVariantTrace).filter(QueryVariantTrace.search_run_id == run_id).count() == 0
+        assert db.query(LLMTrace).filter(LLMTrace.search_run_id == run_id).count() == 0
+        assert db.query(UserEvent).filter(UserEvent.user_id == other_id).count() == 0
+        assert db.query(SearchRun).filter(SearchRun.user_id == other_id).count() == 0
+        assert db.query(QueryPlanLog).filter(QueryPlanLog.user_id == other_id).count() == 0
+        assert db.query(PaperContext).filter(PaperContext.user_id == other_id).count() == 0
+        assert db.query(ResearchTopic).filter(ResearchTopic.user_id == other_id).count() == 0
+        assert db.query(User).filter(User.id == other_id).count() == 0
+        assert db.query(User).filter(User.id == admin.id).count() == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
