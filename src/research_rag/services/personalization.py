@@ -64,6 +64,7 @@ def log_user_event(
     provider: str = "",
     provider_id: str = "",
     query: str = "",
+    search_run_id: int | None = None,
 ) -> None:
     weight = EVENT_WEIGHT.get(event_type, 1.0)
     db.add(
@@ -75,6 +76,7 @@ def log_user_event(
             event_type=event_type,
             weight=weight,
             query=query,
+            search_run_id=search_run_id,
         )
     )
 

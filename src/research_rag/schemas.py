@@ -153,6 +153,7 @@ class SearchResponse(BaseModel):
     search_mode: str = "simple_live"
     query_plan: QueryPlan | None = None
     warnings: list[str] = Field(default_factory=list)
+    search_run_id: int | None = None
 
 
 class SaveReadingRequest(BaseModel):
@@ -168,6 +169,7 @@ class SaveReadingRequest(BaseModel):
     relevance_score: float = 0.0
     relevance_summary: str = ""
     citation_bibtex: str = ""
+    search_run_id: int | None = None
 
 
 class AnnotationRequest(BaseModel):
@@ -320,3 +322,86 @@ class PaperContextResponse(BaseModel):
     filename: str
     extracted_text_length: int
     created_at: datetime
+
+
+class SearchRunSummaryResponse(BaseModel):
+    id: int
+    topic_id: int
+    query: str
+    search_mode: str
+    status: str
+    result_count: int
+    latency_ms: int
+    warnings: list[str] = Field(default_factory=list)
+    error: str = ""
+    started_at: datetime
+    finished_at: datetime | None = None
+
+
+class SearchResultLogResponse(BaseModel):
+    id: int
+    rank: int
+    provider: str
+    provider_id: str
+    title: str
+    abstract: str = ""
+    year: str = ""
+    authors: str = ""
+    url: str = ""
+    venue: str = ""
+    relevance_score: float = 0.0
+    relevance_summary: str = ""
+    citation_bibtex: str = ""
+    matched_chunk: str = ""
+    matched_chunk_count: int = 0
+    score_breakdown: dict[str, Any] = Field(default_factory=dict)
+    matched_query_variants: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: datetime
+
+
+class QueryVariantTraceResponse(BaseModel):
+    id: int
+    query_variant: str
+    variant_type: str
+    priority: float
+    provider: str
+    raw_candidate_count: int
+    filtered_candidate_count: int
+    deduped_candidate_count: int
+    latency_ms: int
+    error: str = ""
+    created_at: datetime
+
+
+class LLMTraceResponse(BaseModel):
+    id: int
+    stage: str
+    model: str
+    input_json: dict[str, Any] = Field(default_factory=dict)
+    output_json: dict[str, Any] = Field(default_factory=dict)
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    latency_ms: int = 0
+    error: str = ""
+    created_at: datetime
+
+
+class SearchRunDetailResponse(BaseModel):
+    id: int
+    topic_id: int
+    query: str
+    search_mode: str
+    request_json: dict[str, Any] = Field(default_factory=dict)
+    query_plan: dict[str, Any] | None = None
+    paper_context_id: int | None = None
+    status: str
+    warnings: list[str] = Field(default_factory=list)
+    error: str = ""
+    result_count: int
+    latency_ms: int
+    started_at: datetime
+    finished_at: datetime | None = None
+    results: list[SearchResultLogResponse] = Field(default_factory=list)
+    variant_traces: list[QueryVariantTraceResponse] = Field(default_factory=list)
+    llm_traces: list[LLMTraceResponse] = Field(default_factory=list)

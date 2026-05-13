@@ -1,5 +1,7 @@
 import json
 import sys
+import time
+from datetime import datetime
 from fastapi import Depends, FastAPI, HTTPException, Query, UploadFile, File
 from pydantic import ValidationError
 from fastapi.responses import RedirectResponse
@@ -12,12 +14,16 @@ from .db import Base, get_db, init_engine, get_engine
 from .deps import get_current_user, require_admin
 from .models import (
     Annotation,
+    LLMTrace,
     Paper,
     PaperContext,
     QueryPlanLog,
+    QueryVariantTrace,
     ReadingListItem,
     ResearchTopic,
     SearchLog,
+    SearchResultLog,
+    SearchRun,
     User,
     UserEvent,
     UserProfile,
@@ -34,6 +40,7 @@ from .schemas import (
     KeywordExtractResponse,
     LiteratureReviewRequest,
     LiteratureReviewResponse,
+    LLMTraceResponse,
     LoginRequest,
     MeResponse,
     PaperContextResponse,
@@ -42,12 +49,16 @@ from .schemas import (
     QueryPlan,
     QueryPlanRequest,
     QueryPlanResponse,
+    QueryVariantTraceResponse,
     ReadingItemResponse,
     RegisterRequest,
     SaveReadingRequest,
     ScoreBreakdown,
     SearchRequest,
     SearchResponse,
+    SearchResultLogResponse,
+    SearchRunDetailResponse,
+    SearchRunSummaryResponse,
     TopicCreateRequest,
     TopicResponse,
     TopicUpdateReviewRequest,
@@ -67,6 +78,14 @@ from .services.personalization import (
 )
 from .services.search_scoring import contains_excluded_terms
 from .services.query_planning import build_fallback_query_plan, build_query_plan, extract_paper_profile
+from .services.search_tracing import (
+    create_search_run,
+    finish_search_run,
+    log_llm_trace,
+    log_search_results,
+    log_variant_trace,
+    safe_json_loads,
+)
 from .clients.openai_client import summarize_relevance
 from .settings import settings
 
@@ -654,6 +673,16 @@ def search_topic(
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found")
 
+    search_run = create_search_run(
+        db,
+        user_id=current_user.id,
+        topic_id=topic.id,
+        query=payload.query,
+        search_mode=payload.search_mode,
+        request_payload=payload.model_dump(),
+        paper_context_id=payload.paper_context_id,
+    )
+
     db.add(SearchLog(topic_id=topic.id, query=payload.query))
     log_user_event(
         db,
@@ -661,6 +690,7 @@ def search_topic(
         topic_id=topic.id,
         event_type="search",
         query=payload.query,
+        search_run_id=search_run.id,
     )
 
     db.commit()
@@ -688,38 +718,64 @@ def search_topic(
     response_warnings: list[str] = []
     effective_mode = payload.search_mode
 
-    if payload.search_mode == "simple_live" and not payload.use_query_planning:
-        ex_kw = payload.excluded_keywords or []
-        fetch_k = payload.top_k
-        if ex_kw:
-            fetch_k = min(50, max(payload.top_k * 3, payload.top_k))
-        raw_live = live_rag_search(
-            query=payload.query,
-            topic_description=topic.description,
-            top_k=fetch_k,
-            topic_profile=topic_profile,
-            user_id=current_user.id,
-            topic_id=topic.id,
-        )
-        if ex_kw:
-            filtered_live = [p for p in raw_live if not contains_excluded_terms(p, ex_kw)]
-            results = filtered_live[: payload.top_k]
-        else:
-            results = raw_live[: payload.top_k]
+    try:
+        if payload.search_mode == "simple_live" and not payload.use_query_planning:
+            ex_kw = payload.excluded_keywords or []
+            fetch_k = payload.top_k
+            if ex_kw:
+                fetch_k = min(50, max(payload.top_k * 3, payload.top_k))
+            start_ms = int(time.time() * 1000)
+            try:
+                raw_live = live_rag_search(
+                    query=payload.query,
+                    topic_description=topic.description,
+                    top_k=fetch_k,
+                    topic_profile=topic_profile,
+                    user_id=current_user.id,
+                    topic_id=topic.id,
+                )
+                if ex_kw:
+                    filtered_live = [p for p in raw_live if not contains_excluded_terms(p, ex_kw)]
+                    results = filtered_live[: payload.top_k]
+                else:
+                    results = raw_live[: payload.top_k]
+                log_variant_trace(
+                    db,
+                    search_run_id=search_run.id,
+                    query_variant=payload.query,
+                    variant_type="original",
+                    priority=1.0,
+                    provider="live_combined",
+                    raw_candidate_count=len(raw_live or []),
+                    filtered_candidate_count=len(results or []),
+                    deduped_candidate_count=len(results or []),
+                    latency_ms=int(time.time() * 1000) - start_ms,
+                )
+            except Exception as exc:
+                log_variant_trace(
+                    db,
+                    search_run_id=search_run.id,
+                    query_variant=payload.query,
+                    variant_type="original",
+                    priority=1.0,
+                    provider="live_combined",
+                    latency_ms=int(time.time() * 1000) - start_ms,
+                    error=str(exc),
+                )
+                raise
 
-    elif payload.search_mode == "llm_text" or (payload.search_mode == "simple_live" and payload.use_query_planning):
-        effective_mode = "llm_text"
-        query_plan_out = _query_plan_from_payload_or_llm(
-            payload=payload,
-            topic=topic,
-            search_mode="llm_text",
-            paper_profile=None,
-            relation_types=[],
-            response_warnings=response_warnings,
-        )
+        elif payload.search_mode == "llm_text" or (payload.search_mode == "simple_live" and payload.use_query_planning):
+            effective_mode = "llm_text"
+            query_plan_out = _query_plan_from_payload_or_llm(
+                payload=payload,
+                topic=topic,
+                search_mode="llm_text",
+                paper_profile=None,
+                relation_types=[],
+                response_warnings=response_warnings,
+            )
 
-        db.add(
-            QueryPlanLog(
+            query_plan_log = QueryPlanLog(
                 user_id=current_user.id,
                 topic_id=topic.id,
                 plan_json=_query_plan_log_payload(
@@ -732,49 +788,53 @@ def search_topic(
                 original_query=payload.query,
                 search_mode="llm_text",
             )
-        )
-        db.commit()
+            db.add(query_plan_log)
+            db.flush()
+            search_run.query_plan_log_id = query_plan_log.id
+            db.add(search_run)
+            db.commit()
 
-        results = planned_multi_query_search(
-            query_plan=query_plan_out,
-            topic_description=topic.description,
-            original_query=payload.query,
-            top_k=payload.top_k,
-            topic_id=topic.id,
-            user_id=current_user.id,
-            use_personalization=payload.use_personalization,
-            paper_profile=None,
-            search_mode="llm_text",
-            max_candidates_per_query=payload.max_candidates_per_query,
-            excluded_keywords=payload.excluded_keywords,
-            ai_extracted_keywords=payload.ai_extracted_keywords,
-            topic_profile=topic_profile,
-            relation_types=[],
-        )
-        response_warnings.extend(query_plan_out.warnings or [])
+            results = planned_multi_query_search(
+                query_plan=query_plan_out,
+                topic_description=topic.description,
+                original_query=payload.query,
+                top_k=payload.top_k,
+                topic_id=topic.id,
+                user_id=current_user.id,
+                use_personalization=payload.use_personalization,
+                paper_profile=None,
+                search_mode="llm_text",
+                max_candidates_per_query=payload.max_candidates_per_query,
+                excluded_keywords=payload.excluded_keywords,
+                ai_extracted_keywords=payload.ai_extracted_keywords,
+                topic_profile=topic_profile,
+                relation_types=[],
+                db=db,
+                search_run_id=search_run.id,
+            )
+            response_warnings.extend(query_plan_out.warnings or [])
 
-    elif payload.search_mode == "paper_aware":
-        if not payload.paper_context_id:
-            raise HTTPException(status_code=400, detail="paper_context_id is required for paper_aware mode.")
+        elif payload.search_mode == "paper_aware":
+            if not payload.paper_context_id:
+                raise HTTPException(status_code=400, detail="paper_context_id is required for paper_aware mode.")
 
-        paper_profile = _load_or_extract_paper_profile(
-            db=db,
-            current_user=current_user,
-            topic=topic,
-            paper_context_id=payload.paper_context_id,
-        )
+            paper_profile = _load_or_extract_paper_profile(
+                db=db,
+                current_user=current_user,
+                topic=topic,
+                paper_context_id=payload.paper_context_id,
+            )
 
-        query_plan_out = _query_plan_from_payload_or_llm(
-            payload=payload,
-            topic=topic,
-            search_mode="paper_aware",
-            paper_profile=paper_profile,
-            relation_types=[str(x) for x in (payload.relation_types or [])],
-            response_warnings=response_warnings,
-        )
+            query_plan_out = _query_plan_from_payload_or_llm(
+                payload=payload,
+                topic=topic,
+                search_mode="paper_aware",
+                paper_profile=paper_profile,
+                relation_types=[str(x) for x in (payload.relation_types or [])],
+                response_warnings=response_warnings,
+            )
 
-        db.add(
-            QueryPlanLog(
+            query_plan_log = QueryPlanLog(
                 user_id=current_user.id,
                 topic_id=topic.id,
                 plan_json=_query_plan_log_payload(
@@ -787,52 +847,56 @@ def search_topic(
                 original_query=payload.query,
                 search_mode="paper_aware",
             )
-        )
-        db.commit()
+            db.add(query_plan_log)
+            db.flush()
+            search_run.query_plan_log_id = query_plan_log.id
+            db.add(search_run)
+            db.commit()
 
-        results = planned_multi_query_search(
-            query_plan=query_plan_out,
-            topic_description=topic.description,
-            original_query=payload.query,
-            top_k=payload.top_k,
-            topic_id=topic.id,
-            user_id=current_user.id,
-            use_personalization=payload.use_personalization,
-            paper_profile=paper_profile,
-            search_mode="paper_aware",
-            max_candidates_per_query=payload.max_candidates_per_query,
-            excluded_keywords=payload.excluded_keywords,
-            ai_extracted_keywords=payload.ai_extracted_keywords,
-            topic_profile=topic_profile,
-            relation_types=[str(x) for x in (payload.relation_types or [])],
-        )
-        response_warnings.extend(query_plan_out.warnings or [])
-
-    elif payload.search_mode == "hybrid":
-        effective_mode = "hybrid"
-        hybrid_paper: PaperProfile | None = None
-        hybrid_ctx_id: int | None = None
-        hybrid_relations: list[str] = []
-        if payload.paper_context_id:
-            hybrid_paper = _load_or_extract_paper_profile(
+            results = planned_multi_query_search(
+                query_plan=query_plan_out,
+                topic_description=topic.description,
+                original_query=payload.query,
+                top_k=payload.top_k,
+                topic_id=topic.id,
+                user_id=current_user.id,
+                use_personalization=payload.use_personalization,
+                paper_profile=paper_profile,
+                search_mode="paper_aware",
+                max_candidates_per_query=payload.max_candidates_per_query,
+                excluded_keywords=payload.excluded_keywords,
+                ai_extracted_keywords=payload.ai_extracted_keywords,
+                topic_profile=topic_profile,
+                relation_types=[str(x) for x in (payload.relation_types or [])],
                 db=db,
-                current_user=current_user,
-                topic=topic,
-                paper_context_id=payload.paper_context_id,
+                search_run_id=search_run.id,
             )
-            hybrid_ctx_id = payload.paper_context_id
-            hybrid_relations = [str(x) for x in (payload.relation_types or [])]
-        query_plan_out = _query_plan_from_payload_or_llm(
-            payload=payload,
-            topic=topic,
-            search_mode="hybrid",
-            paper_profile=hybrid_paper,
-            relation_types=hybrid_relations,
-            response_warnings=response_warnings,
-        )
+            response_warnings.extend(query_plan_out.warnings or [])
 
-        db.add(
-            QueryPlanLog(
+        elif payload.search_mode == "hybrid":
+            effective_mode = "hybrid"
+            hybrid_paper: PaperProfile | None = None
+            hybrid_ctx_id: int | None = None
+            hybrid_relations: list[str] = []
+            if payload.paper_context_id:
+                hybrid_paper = _load_or_extract_paper_profile(
+                    db=db,
+                    current_user=current_user,
+                    topic=topic,
+                    paper_context_id=payload.paper_context_id,
+                )
+                hybrid_ctx_id = payload.paper_context_id
+                hybrid_relations = [str(x) for x in (payload.relation_types or [])]
+            query_plan_out = _query_plan_from_payload_or_llm(
+                payload=payload,
+                topic=topic,
+                search_mode="hybrid",
+                paper_profile=hybrid_paper,
+                relation_types=hybrid_relations,
+                response_warnings=response_warnings,
+            )
+
+            query_plan_log = QueryPlanLog(
                 user_id=current_user.id,
                 topic_id=topic.id,
                 plan_json=_query_plan_log_payload(
@@ -845,35 +909,79 @@ def search_topic(
                 original_query=payload.query,
                 search_mode="hybrid",
             )
+            db.add(query_plan_log)
+            db.flush()
+            search_run.query_plan_log_id = query_plan_log.id
+            db.add(search_run)
+            db.commit()
+
+            results = hybrid_planned_search(
+                query_plan=query_plan_out,
+                topic_description=topic.description,
+                original_query=payload.query,
+                top_k=payload.top_k,
+                topic_id=topic.id,
+                user_id=current_user.id,
+                use_personalization=payload.use_personalization,
+                paper_profile=hybrid_paper,
+                max_candidates_per_query=payload.max_candidates_per_query,
+                excluded_keywords=payload.excluded_keywords,
+                ai_extracted_keywords=payload.ai_extracted_keywords,
+                topic_profile=topic_profile,
+                relation_types=hybrid_relations,
+                db=db,
+                search_run_id=search_run.id,
+            )
+            response_warnings.extend(query_plan_out.warnings or [])
+
+        else:
+            start_ms = int(time.time() * 1000)
+            try:
+                raw_live = live_rag_search(
+                    query=payload.query,
+                    topic_description=topic.description,
+                    top_k=payload.top_k,
+                    topic_profile=topic_profile,
+                    user_id=current_user.id,
+                    topic_id=topic.id,
+                )
+                log_variant_trace(
+                    db,
+                    search_run_id=search_run.id,
+                    query_variant=payload.query,
+                    variant_type="original",
+                    priority=1.0,
+                    provider="live_combined",
+                    raw_candidate_count=len(raw_live or []),
+                    filtered_candidate_count=len(raw_live or []),
+                    deduped_candidate_count=len(raw_live or []),
+                    latency_ms=int(time.time() * 1000) - start_ms,
+                )
+                results = raw_live
+            except Exception as exc:
+                log_variant_trace(
+                    db,
+                    search_run_id=search_run.id,
+                    query_variant=payload.query,
+                    variant_type="original",
+                    priority=1.0,
+                    provider="live_combined",
+                    latency_ms=int(time.time() * 1000) - start_ms,
+                    error=str(exc),
+                )
+                raise
+
+    except Exception as exc:
+        finish_search_run(
+            db,
+            search_run,
+            status="failed",
+            result_count=0,
+            warnings=response_warnings if "response_warnings" in locals() else [],
+            error=str(exc),
         )
         db.commit()
-
-        results = hybrid_planned_search(
-            query_plan=query_plan_out,
-            topic_description=topic.description,
-            original_query=payload.query,
-            top_k=payload.top_k,
-            topic_id=topic.id,
-            user_id=current_user.id,
-            use_personalization=payload.use_personalization,
-            paper_profile=hybrid_paper,
-            max_candidates_per_query=payload.max_candidates_per_query,
-            excluded_keywords=payload.excluded_keywords,
-            ai_extracted_keywords=payload.ai_extracted_keywords,
-            topic_profile=topic_profile,
-            relation_types=hybrid_relations,
-        )
-        response_warnings.extend(query_plan_out.warnings or [])
-
-    else:
-        results = live_rag_search(
-            query=payload.query,
-            topic_description=topic.description,
-            top_k=payload.top_k,
-            topic_profile=topic_profile,
-            user_id=current_user.id,
-            topic_id=topic.id,
-        )
+        raise
 
     paper_results = []
     for item in results:
@@ -901,13 +1009,200 @@ def search_topic(
                 matched_query_variants=list(item.get("matched_query_variants") or []),
             )
         )
+
+    if query_plan_out is not None:
+        log_llm_trace(
+            db,
+            search_run_id=search_run.id,
+            user_id=current_user.id,
+            topic_id=topic.id,
+            stage="query_planning_search",
+            model=settings.openai_chat_model,
+            input_data={
+                "query": payload.query,
+                "search_mode": effective_mode,
+                "paper_context_id": payload.paper_context_id,
+                "relation_types": [str(x) for x in (payload.relation_types or [])],
+                "used_override": payload.query_plan_override is not None,
+            },
+            output_data=query_plan_out.model_dump(),
+        )
+
+    result_dicts = [p.model_dump(mode="json") for p in paper_results]
+    log_search_results(db, search_run_id=search_run.id, results=result_dicts)
+    
+    # Finish the search run
+    finish_search_run(
+        db,
+        search_run,
+        status="completed",
+        result_count=len(paper_results),
+        warnings=response_warnings,
+    )
+    db.commit()
+
     return SearchResponse(
         query=payload.query,
         results=paper_results,
         search_mode=effective_mode,
         query_plan=query_plan_out,
         warnings=response_warnings,
+        search_run_id=search_run.id,
     )
+
+
+@app.get("/search-history", response_model=list[SearchRunSummaryResponse])
+def list_search_history(
+    topic_id: int | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[SearchRunSummaryResponse]:
+    q = db.query(SearchRun).filter(SearchRun.user_id == current_user.id)
+    if topic_id is not None:
+        q = q.filter(SearchRun.topic_id == topic_id)
+    runs = q.order_by(SearchRun.started_at.desc()).limit(limit).all()
+    return [
+        SearchRunSummaryResponse(
+            id=r.id,
+            topic_id=r.topic_id,
+            query=r.query,
+            search_mode=r.search_mode,
+            status=r.status,
+            result_count=r.result_count,
+            latency_ms=r.latency_ms,
+            warnings=safe_json_loads(r.warnings_json, []),
+            error=r.error or "",
+            started_at=r.started_at,
+            finished_at=r.finished_at,
+        )
+        for r in runs
+    ]
+
+
+@app.get("/search-history/{search_run_id}", response_model=SearchRunDetailResponse)
+def get_search_run_detail(
+    search_run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> SearchRunDetailResponse:
+    run = (
+        db.query(SearchRun)
+        .filter(SearchRun.id == search_run_id, SearchRun.user_id == current_user.id)
+        .first()
+    )
+    if not run:
+        raise HTTPException(status_code=404, detail="Search run not found")
+    results = (
+        db.query(SearchResultLog)
+        .filter(SearchResultLog.search_run_id == run.id)
+        .order_by(SearchResultLog.rank.asc())
+        .all()
+    )
+    variant_traces = (
+        db.query(QueryVariantTrace)
+        .filter(QueryVariantTrace.search_run_id == run.id)
+        .order_by(QueryVariantTrace.created_at.asc())
+        .all()
+    )
+    llm_traces = (
+        db.query(LLMTrace)
+        .filter(LLMTrace.search_run_id == run.id)
+        .order_by(LLMTrace.created_at.asc())
+        .all()
+    )
+    query_plan = None
+    if run.query_plan_log:
+        query_plan = safe_json_loads(run.query_plan_log.plan_json, {})
+    return SearchRunDetailResponse(
+        id=run.id,
+        topic_id=run.topic_id,
+        query=run.query,
+        search_mode=run.search_mode,
+        request_json=safe_json_loads(run.request_json, {}),
+        query_plan=query_plan,
+        paper_context_id=run.paper_context_id,
+        status=run.status,
+        warnings=safe_json_loads(run.warnings_json, []),
+        error=run.error or "",
+        result_count=run.result_count,
+        latency_ms=run.latency_ms,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        results=[
+            SearchResultLogResponse(
+                id=x.id,
+                rank=x.rank,
+                provider=x.provider,
+                provider_id=x.provider_id,
+                title=x.title,
+                abstract=x.abstract or "",
+                year=x.year or "",
+                authors=x.authors or "",
+                url=x.url or "",
+                venue=x.venue or "",
+                relevance_score=x.relevance_score,
+                relevance_summary=x.relevance_summary or "",
+                citation_bibtex=x.citation_bibtex or "",
+                matched_chunk=x.matched_chunk or "",
+                matched_chunk_count=x.matched_chunk_count,
+                score_breakdown=safe_json_loads(x.score_breakdown_json, {}),
+                matched_query_variants=safe_json_loads(x.matched_query_variants_json, []),
+                created_at=x.created_at,
+            )
+            for x in results
+        ],
+        variant_traces=[
+            QueryVariantTraceResponse(
+                id=x.id,
+                query_variant=x.query_variant,
+                variant_type=x.variant_type,
+                priority=x.priority,
+                provider=x.provider,
+                raw_candidate_count=x.raw_candidate_count,
+                filtered_candidate_count=x.filtered_candidate_count,
+                deduped_candidate_count=x.deduped_candidate_count,
+                latency_ms=x.latency_ms,
+                error=x.error or "",
+                created_at=x.created_at,
+            )
+            for x in variant_traces
+        ],
+        llm_traces=[
+            LLMTraceResponse(
+                id=x.id,
+                stage=x.stage,
+                model=x.model,
+                input_json=safe_json_loads(x.input_json, {}),
+                output_json=safe_json_loads(x.output_json, {}),
+                prompt_tokens=x.prompt_tokens,
+                completion_tokens=x.completion_tokens,
+                total_tokens=x.total_tokens,
+                latency_ms=x.latency_ms,
+                error=x.error or "",
+                created_at=x.created_at,
+            )
+            for x in llm_traces
+        ],
+    )
+
+
+@app.delete("/search-history/{search_run_id}")
+def delete_search_run(
+    search_run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    run = (
+        db.query(SearchRun)
+        .filter(SearchRun.id == search_run_id, SearchRun.user_id == current_user.id)
+        .first()
+    )
+    if not run:
+        raise HTTPException(status_code=404, detail="Search run not found")
+    db.delete(run)
+    db.commit()
+    return {"ok": True}
 
 
 @app.post("/reading-list/save", response_model=ReadingItemResponse)
@@ -997,6 +1292,7 @@ def save_to_reading_list(
         provider=payload.provider,
         provider_id=payload.provider_id,
         event_type="save",
+        search_run_id=payload.search_run_id,
     )
 
     db.commit()
@@ -1285,6 +1581,7 @@ def create_query_plan(
 
     relation_types = [str(x) for x in (payload.relation_types or [])]
 
+    start_ms = int(time.time() * 1000)
     try:
         plan = build_query_plan(
             topic_title=topic.title,
@@ -1296,12 +1593,47 @@ def create_query_plan(
             relation_types=relation_types,
             max_query_variants=payload.max_query_variants,
         )
+        log_llm_trace(
+            db,
+            search_run_id=None,
+            user_id=current_user.id,
+            topic_id=topic.id,
+            stage="query_planning_preview",
+            model=settings.openai_chat_model,
+            input_data={
+                "original_query": payload.original_query,
+                "search_mode": payload.search_mode,
+                "topic_title": topic.title,
+                "relation_types": relation_types,
+                "paper_context_id": preview_ctx,
+            },
+            output_data=plan.model_dump(),
+            latency_ms=int(time.time() * 1000) - start_ms,
+        )
     except Exception as e:
         plan = build_fallback_query_plan(
             original_query=payload.original_query,
             topic_description=topic.description,
         )
         plan.warnings.append(f"Query planning error: {e}")
+        log_llm_trace(
+            db,
+            search_run_id=None,
+            user_id=current_user.id,
+            topic_id=topic.id,
+            stage="query_planning_preview",
+            model=settings.openai_chat_model,
+            input_data={
+                "original_query": payload.original_query,
+                "search_mode": payload.search_mode,
+                "topic_title": topic.title,
+                "relation_types": relation_types,
+                "paper_context_id": preview_ctx,
+            },
+            output_data=plan.model_dump(),
+            latency_ms=int(time.time() * 1000) - start_ms,
+            error=str(e),
+        )
 
     db.add(
         QueryPlanLog(
