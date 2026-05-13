@@ -66,48 +66,43 @@ def summarize_relevance(topic_description: str, paper_title: str, paper_abstract
     return (resp.choices[0].message.content or "").strip()
 
 
+_keybert_model = None
+
+
+def _get_keybert_model():
+    global _keybert_model
+    if _keybert_model is None:
+        try:
+            from keybert import KeyBERT
+            _keybert_model = KeyBERT(model='paraphrase-multilingual-MiniLM-L12-v2')
+        except Exception:
+            _keybert_model = False
+    return _keybert_model
+
+
 def extract_keywords(search_query: str, top_k: int = 10) -> list[str]:
-    if not settings.openai_api_key:
+    if not search_query or not search_query.strip():
+        return []
+    
+    keybert = _get_keybert_model()
+    if not keybert:
         return search_query.lower().split()[:top_k]
     
-    client = get_openai_client()
-    prompt = (
-        "You are a keyword extraction assistant. "
-        "Extract 10-15 important research keywords from the user's query. "
-        "Return ONLY a JSON array of strings, nothing else. "
-        "Focus on: research topics, methods, technologies, concepts. "
-        "Ignore stopwords, articles, and generic words. "
-        "Prioritize the most semantically important keywords for research paper search."
-    )
-    user_text = f"User's search query:\n{search_query}"
-    
-    resp = client.chat.completions.create(
-        model=settings.openai_chat_model,
-        messages=[
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": user_text},
-        ],
-        temperature=0.2,
-    )
-    
-    content = (resp.choices[0].message.content or "").strip()
-    # Remove markdown code block formatting if present
-    if content.startswith("```"):
-        content = content.split("```")[1]
-        if content.startswith("json"):
-            content = content[4:]
-        content = content.strip()
-        if content.endswith("```"):
-            content = content[:-3].strip()
-    
     try:
-        keywords = json.loads(content)
-        if isinstance(keywords, list):
-            # Return top K keywords (already prioritized by AI)
-            return [str(k).lower().strip() for k in keywords if str(k).strip()][:top_k]
-    except json.JSONDecodeError:
+        keywords = keybert.extract_keywords(
+            search_query,
+            keyphrase_ngram_range=(1, 2),
+            stop_words='english',
+            top_n=top_k * 2,
+            use_mmr=True,
+            diversity=0.5
+        )
+        if keywords:
+            return [kw[0] for kw in keywords if kw[0]][:top_k]
+    except Exception:
         pass
-    return []
+    
+    return search_query.lower().split()[:top_k]
 
 
 def generate_literature_review(topic_title: str, topic_description: str, papers: list[dict]) -> str:

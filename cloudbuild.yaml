@@ -1,9 +1,59 @@
 steps:
+  # Build the backend container
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-t', 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest', '--platform', 'linux/amd64', '.']
+    args:
+      - 'build'
+      - '-t'
+      - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag-api:latest'
+      - '--platform'
+      - 'linux/amd64'
+      - '.'
+
+  # Push the container to Artifact Registry
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['push', 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest']
+    args:
+      - 'push'
+      - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag-api:latest'
+
+  # Deploy to Cloud Run
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'deploy'
+      - 'research-rag-api'
+      - '--image'
+      - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag-api:latest'
+      - '--region'
+      - 'asia-southeast1'
+      - '--platform'
+      - 'managed'
+      - '--allow-unauthenticated'
+      - '--memory'
+      - '2Gi'
+      - '--cpu'
+      - '2'
+      - '--timeout'
+      - '600s'
+      - '--set-env-vars'
+      - >-
+        OPENAI_API_KEY=${_OPENAI_API_KEY},
+        SEMANTIC_SCHOLAR_API_KEY=${_SEMANTIC_SCHOLAR_API_KEY},
+        APP_SECRET=${_APP_SECRET},
+        LOG_LEVEL=INFO,
+        DATABASE_URL=sqlite:///./research_rag.db,
+        QDRANT_URL=${_QDRANT_URL},
+        QDRANT_API_KEY=${_QDRANT_API_KEY}
+
 images:
-  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag:latest'
+  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag-api:latest'
+
+substitutions:
+  _OPENAI_API_KEY: ''
+  _SEMANTIC_SCHOLAR_API_KEY: ''
+  _APP_SECRET: ''
+  _QDRANT_URL: 'http://localhost:6333'
+  _QDRANT_API_KEY: 'test-api-key'
+
 options:
   logging: CLOUD_LOGGING_ONLY

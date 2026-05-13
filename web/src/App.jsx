@@ -1927,7 +1927,8 @@ onClick={() => setSelectedTopicId(topic.id)}
                           ([k, v]) =>
                             k !== "weights" &&
                             k !== "mode" &&
-                            typeof v === "number"
+                            typeof v === "number" &&
+                            Number(v) !== 0
                         )
                         .map(([k, v]) => (
                           <tr key={k} style={{ borderBottom: "1px solid #eee" }}>
@@ -1977,20 +1978,26 @@ onClick={() => setSelectedTopicId(topic.id)}
                             bd.weights && Object.keys(bd.weights).length > 0
                               ? bd.weights
                               : { base: 0.4, embedding: 0.15, keyword: 0.1, ai_keyword: 0.35 };
-                          return Object.entries(w).map(([key, weight]) => {
-                            const field = WEIGHT_TO_SCORE_FIELD[key];
-                            const val = field ? Number(bd[field] ?? 0) : 0;
-                            const pct = Number(weight) * 100;
-                            const contrib = val * Number(weight);
-                            return (
-                              <tr key={key} style={{ borderBottom: "1px solid #eee" }}>
-                                <td style={{ padding: "0.5rem" }}>{key}</td>
-                                <td style={{ textAlign: "right", padding: "0.5rem" }}>{val.toFixed(2)}</td>
-                                <td style={{ textAlign: "right", padding: "0.5rem" }}>{pct.toFixed(0)}%</td>
-                                <td style={{ textAlign: "right", padding: "0.5rem" }}>{contrib.toFixed(2)}</td>
-                              </tr>
-                            );
-                          });
+                          return Object.entries(w)
+                            .filter(([key]) => {
+                              const field = WEIGHT_TO_SCORE_FIELD[key];
+                              const val = field ? Number(bd[field] ?? 0) : 0;
+                              return val !== 0;
+                            })
+                            .map(([key, weight]) => {
+                              const field = WEIGHT_TO_SCORE_FIELD[key];
+                              const val = field ? Number(bd[field] ?? 0) : 0;
+                              const pct = Number(weight) * 100;
+                              const contrib = val * Number(weight);
+                              return (
+                                <tr key={key} style={{ borderBottom: "1px solid #eee" }}>
+                                  <td style={{ padding: "0.5rem" }}>{key}</td>
+                                  <td style={{ textAlign: "right", padding: "0.5rem" }}>{val.toFixed(2)}</td>
+                                  <td style={{ textAlign: "right", padding: "0.5rem" }}>{pct.toFixed(0)}%</td>
+                                  <td style={{ textAlign: "right", padding: "0.5rem" }}>{contrib.toFixed(2)}</td>
+                                </tr>
+                              );
+                            });
                         })()}
                         <tr style={{ fontWeight: "bold", borderTop: "2px solid #ddd" }}>
                           <td style={{ padding: "0.5rem" }}>Total</td>

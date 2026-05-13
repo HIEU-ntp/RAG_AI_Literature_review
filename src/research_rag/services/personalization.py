@@ -253,46 +253,26 @@ def get_topic_profile(db: Session, topic_id: int, user_id: int = None) -> dict:
 
 
 def extract_keywords_from_text(text: str) -> dict[str, float]:
-    """Extract keywords from text using AI."""
-    if not text:
+    """Extract keywords from text using KeyBERT."""
+    if not text or not text.strip():
         return {}
     
-    from ..clients.openai_client import get_openai_client, settings
-    if not settings.openai_api_key:
+    from ..clients.openai_client import _get_keybert_model
+    keybert = _get_keybert_model()
+    if not keybert:
         return {}
     
     try:
-        client = get_openai_client()
-        prompt = (
-            "You are a keyword extraction assistant. "
-            "Extract 10-15 important research keywords from the text. "
-            "Return ONLY a JSON object with keyword as key and importance score (0-1) as value. "
-            "Focus on: research topics, methods, technologies, concepts."
+        keywords = keybert.extract_keywords(
+            text,
+            keyphrase_ngram_range=(1, 2),
+            stop_words='english',
+            top_n=15,
+            use_mmr=True,
+            diversity=0.5
         )
-        
-        resp = client.chat.completions.create(
-            model=settings.openai_chat_model,
-            messages=[
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": f"Text:\n{text}"},
-            ],
-            temperature=0.2,
-        )
-        
-        content = (resp.choices[0].message.content or "").strip()
-        # Remove markdown formatting
-        if content.startswith("```"):
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-            content = content.strip()
-            if content.endswith("```"):
-                content = content[:-3].strip()
-        
-        import json
-        keywords = json.loads(content)
-        if isinstance(keywords, dict):
-            return {k: float(v) for k, v in keywords.items() if isinstance(v, (int, float))}
+        if keywords:
+            return {kw: float(score) for kw, score in keywords}
     except Exception:
         pass
     

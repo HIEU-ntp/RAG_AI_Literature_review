@@ -27,6 +27,7 @@ WORKDIR /app
 # Install runtime dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy Python dependencies from builder
@@ -40,11 +41,11 @@ ENV PYTHONDONTWRITEBYTECODE=1
 # Copy application code
 COPY . .
 
+# Install Cloud SQL Connector
+RUN pip install --no-cache-dir "cloud-sql-python-connector[pg8000]>=1.8.0"
+
 # Create non-root user for security
 RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
-
-# Explicitly reinstall cloud-sql-python-connector in runtime venv (ensure it's present)
-RUN /opt/venv/bin/pip install --no-cache-dir "cloud-sql-python-connector[pg8000]>=1.6.0"
 
 # Ensure venv ownership for appuser
 RUN chown -R appuser:appuser /opt/venv
@@ -58,4 +59,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 EXPOSE 8080
 
 # Run API server
-CMD ["/opt/venv/bin/python", "-m", "uvicorn", "src.research_rag.api:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["python", "-m", "uvicorn", "src.research_rag.api:app", "--host", "0.0.0.0", "--port", "8080"]
