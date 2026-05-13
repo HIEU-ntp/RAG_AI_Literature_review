@@ -144,6 +144,42 @@ def _fix_user_profiles_table() -> None:
             traceback.print_exc()
 
 
+def _fix_trace_tables() -> None:
+    engine = get_engine()
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+
+    if "user_events" not in tables:
+        return
+
+    columns = {column["name"] for column in inspector.get_columns("user_events")}
+
+    with engine.begin() as conn:
+        if "search_run_id" not in columns:
+            conn.execute(text("ALTER TABLE user_events ADD COLUMN search_run_id INTEGER"))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_user_events_search_run_id "
+                "ON user_events (search_run_id)"
+            )
+        )
+
+
+def _delete_search_run_children(db: Session, search_run_ids: list[int]) -> None:
+    if not search_run_ids:
+        return
+
+    db.query(SearchResultLog).filter(SearchResultLog.search_run_id.in_(search_run_ids)).delete(
+        synchronize_session=False
+    )
+    db.query(QueryVariantTrace).filter(QueryVariantTrace.search_run_id.in_(search_run_ids)).delete(
+        synchronize_session=False
+    )
+    db.query(LLMTrace).filter(LLMTrace.search_run_id.in_(search_run_ids)).delete(
+        synchronize_session=False
+    )
+
+
 @app.on_event("startup")
 async def startup_event():
     """Initialize DB schema on first startup"""
@@ -151,6 +187,10 @@ async def startup_event():
         init_engine()
         Base.metadata.create_all(bind=get_engine())
         _fix_user_profiles_table()
+        try:
+            _fix_trace_tables()
+        except Exception as exc:
+            print(f"Warning: trace table schema fixer failed: {exc}")
     except Exception as e:
         print(f"Warning: DB initialization during startup: {e}")
 
@@ -354,8 +394,31 @@ def admin_delete_user(
     topic_ids = [
         tid for (tid,) in db.query(ResearchTopic.id).filter(ResearchTopic.user_id == user.id).all()
     ]
+
+    search_run_ids = [
+        row[0] for row in db.query(SearchRun.id).filter(SearchRun.user_id == user.id).all()
+    ]
+    _delete_search_run_children(db, search_run_ids)
+
+    db.query(LLMTrace).filter(LLMTrace.user_id == user.id).delete(synchronize_session=False)
+
+    db.query(UserEvent).filter(UserEvent.user_id == user.id).delete(
+        synchronize_session=False
+    )
+
+    if search_run_ids:
+        db.query(SearchRun).filter(SearchRun.id.in_(search_run_ids)).delete(
+            synchronize_session=False
+        )
+
     if topic_ids:
         db.query(SearchLog).filter(SearchLog.topic_id.in_(topic_ids)).delete(
+            synchronize_session=False
+        )
+        db.query(QueryPlanLog).filter(QueryPlanLog.topic_id.in_(topic_ids)).delete(
+            synchronize_session=False
+        )
+        db.query(PaperContext).filter(PaperContext.topic_id.in_(topic_ids)).delete(
             synchronize_session=False
         )
 
@@ -363,9 +426,6 @@ def admin_delete_user(
         synchronize_session=False
     )
     db.query(ResearchTopic).filter(ResearchTopic.user_id == user.id).delete(
-        synchronize_session=False
-    )
-    db.query(UserEvent).filter(UserEvent.user_id == user.id).delete(
         synchronize_session=False
     )
     db.query(UserProfile).filter(UserProfile.user_id == user.id).delete(
@@ -502,8 +562,7 @@ def delete_topic(
     )
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found")
-    
-    # Delete related records first
+
     reading_item_ids = [
         rid
         for (rid,) in db.query(ReadingListItem.id)
@@ -514,14 +573,26 @@ def delete_topic(
         db.query(Annotation).filter(
             Annotation.reading_list_item_id.in_(reading_item_ids)
         ).delete(synchronize_session=False)
-    
+
+    search_run_ids = [
+        row[0]
+        for row in db.query(SearchRun.id).filter(SearchRun.topic_id == topic_id).all()
+    ]
+    _delete_search_run_children(db, search_run_ids)
+
+    db.query(LLMTrace).filter(LLMTrace.topic_id == topic_id).delete(synchronize_session=False)
+
+    db.query(UserEvent).filter(UserEvent.topic_id == topic_id).delete(synchronize_session=False)
+
+    if search_run_ids:
+        db.query(SearchRun).filter(SearchRun.id.in_(search_run_ids)).delete(synchronize_session=False)
+
+    db.query(UserProfile).filter(UserProfile.topic_id == topic_id).delete(synchronize_session=False)
+
     db.query(ReadingListItem).filter(ReadingListItem.topic_id == topic_id).delete(
         synchronize_session=False
     )
     db.query(SearchLog).filter(SearchLog.topic_id == topic_id).delete(
-        synchronize_session=False
-    )
-    db.query(UserEvent).filter(UserEvent.topic_id == topic_id).delete(
         synchronize_session=False
     )
     db.query(QueryPlanLog).filter(QueryPlanLog.topic_id == topic_id).delete(
@@ -530,9 +601,7 @@ def delete_topic(
     db.query(PaperContext).filter(PaperContext.topic_id == topic_id).delete(
         synchronize_session=False
     )
-    # The records will remain but won't block topic deletion
-    
-    # Then delete the topic
+
     db.delete(topic)
     db.commit()
     return {"status": "deleted", "topic_id": topic_id}
@@ -1200,6 +1269,13 @@ def delete_search_run(
     )
     if not run:
         raise HTTPException(status_code=404, detail="Search run not found")
+
+    _delete_search_run_children(db, [search_run_id])
+
+    db.query(UserEvent).filter(UserEvent.search_run_id == search_run_id).delete(
+        synchronize_session=False
+    )
+
     db.delete(run)
     db.commit()
     return {"ok": True}
