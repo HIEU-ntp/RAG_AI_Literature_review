@@ -219,6 +219,7 @@ class LiteratureReviewV2Request(BaseModel):
     topic_id: int
     mode: str = "evidence_first"
     max_papers: int | None = None
+    max_sections: int = Field(default=5, ge=1, le=6)
     save_to_topic: bool = True
     retrieval: ReviewRetrievalConfig = Field(default_factory=ReviewRetrievalConfig)
 
@@ -234,18 +235,35 @@ class ReviewEvidenceResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class ReviewSectionDraftResponse(BaseModel):
+    id: int
+    section_order: int
+    title: str
+    purpose: str = ""
+    questions: list[str] = Field(default_factory=list)
+    evidence_ids: list[int] = Field(default_factory=list)
+    section_text: str = ""
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+    verification: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    status: str = "drafted"
+
+
 class LiteratureReviewV2Response(BaseModel):
     review_run_id: int
     topic_id: int
     topic_title: str
     paper_count: int
     evidence_count: int
+    section_count: int = 0
     mode: str
     status: str
     review: str
+    plan: dict[str, Any] = Field(default_factory=dict)
     metrics: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     cached_evidence_count: int = 0
+    sections: list[ReviewSectionDraftResponse] = Field(default_factory=list)
 
 
 class ReviewRunDetailResponse(BaseModel):
@@ -257,10 +275,13 @@ class ReviewRunDetailResponse(BaseModel):
     status: str
     paper_count: int
     evidence_count: int
+    section_count: int = 0
     final_review: str
+    plan: dict[str, Any] = Field(default_factory=dict)
     metrics: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     evidence: list[ReviewEvidenceResponse] = Field(default_factory=list)
+    sections: list[ReviewSectionDraftResponse] = Field(default_factory=list)
 
 
 class AdminUserResponse(BaseModel):

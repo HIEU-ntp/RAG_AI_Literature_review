@@ -319,8 +319,10 @@ class ReviewRun(Base):
 
     paper_count: Mapped[int] = mapped_column(Integer, default=0)
     evidence_count: Mapped[int] = mapped_column(Integer, default=0)
+    section_count: Mapped[int] = mapped_column(Integer, default=0)
 
     request_json: Mapped[str] = mapped_column(Text, default="{}")
+    plan_json: Mapped[str] = mapped_column(Text, default="{}")
     evidence_summary_json: Mapped[str] = mapped_column(Text, default="[]")
     warnings_json: Mapped[str] = mapped_column(Text, default="[]")
     metrics_json: Mapped[str] = mapped_column(Text, default="{}")
@@ -336,6 +338,11 @@ class ReviewRun(Base):
     topic: Mapped["ResearchTopic"] = relationship(back_populates="review_runs")
 
     evidence_items: Mapped[list["ReviewEvidence"]] = relationship(
+        back_populates="review_run",
+        cascade="all, delete-orphan",
+    )
+
+    section_drafts: Mapped[list["ReviewSectionDraft"]] = relationship(
         back_populates="review_run",
         cascade="all, delete-orphan",
     )
@@ -374,3 +381,27 @@ class ReviewEvidence(Base):
     review_run: Mapped["ReviewRun"] = relationship(back_populates="evidence_items")
     reading_list_item: Mapped["ReadingListItem | None"] = relationship()
     paper: Mapped["Paper | None"] = relationship()
+
+
+class ReviewSectionDraft(Base):
+    __tablename__ = "review_section_drafts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), index=True)
+
+    section_order: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    purpose: Mapped[str] = mapped_column(Text, default="")
+
+    questions_json: Mapped[str] = mapped_column(Text, default="[]")
+    evidence_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+    citations_json: Mapped[str] = mapped_column(Text, default="[]")
+    verification_json: Mapped[str] = mapped_column(Text, default="{}")
+    warnings_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    section_text: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="drafted", index=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+    review_run: Mapped["ReviewRun"] = relationship(back_populates="section_drafts")
