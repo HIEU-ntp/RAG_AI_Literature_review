@@ -89,6 +89,7 @@ def verify_section(
         db,
         user_id=review_run.user_id,
         topic_id=review_run.topic_id,
+        review_run_id=review_run.id,
         stage="review_verify",
         model=usage.get("model", settings.openai_review_model),
         input_data={
@@ -97,7 +98,11 @@ def verify_section(
             "section_title": draft.title,
             "evidence_ids": evidence_ids,
         },
-        output_data=output,
+        output_data={
+            "overall_status": output.get("overall_status"),
+            "supported_paragraph_ratio": output.get("supported_paragraph_ratio"),
+            "issues_count": len(output.get("issues") or []),
+        },
         prompt_tokens=usage.get("prompt_tokens", 0),
         completion_tokens=usage.get("completion_tokens", 0),
         total_tokens=usage.get("total_tokens", 0),

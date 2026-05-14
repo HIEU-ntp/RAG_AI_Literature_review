@@ -382,3 +382,37 @@ def test_delete_topic_removes_review_runs_and_evidence(client, monkeypatch):
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+def test_literature_review_v2_rejects_max_sections_out_of_range(client):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+
+    db = _session()
+    try:
+        user = _create_user(db, "maxsec@example.com")
+        topic = _create_topic(db, user)
+        db.commit()
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            r0 = client.post(
+                "/literature-review-v2",
+                json={"topic_id": topic.id, "mode": "evidence_first", "max_sections": 0},
+            )
+            r7 = client.post(
+                "/literature-review-v2",
+                json={"topic_id": topic.id, "mode": "evidence_first", "max_sections": 7},
+            )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert r0.status_code == 400
+        d0 = r0.json().get("detail")
+        assert "max_sections" in (d0 if isinstance(d0, str) else str(d0)).lower()
+        assert r7.status_code == 400
+        d7 = r7.json().get("detail")
+        assert "max_sections" in (d7 if isinstance(d7, str) else str(d7)).lower()
+    finally:
+        app.dependency_overrides.clear()
+        db.close()

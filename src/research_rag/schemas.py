@@ -219,7 +219,7 @@ class LiteratureReviewV2Request(BaseModel):
     topic_id: int
     mode: str = "evidence_first"
     max_papers: int | None = None
-    max_sections: int = Field(default=5, ge=1, le=6)
+    max_sections: int = Field(default=5)
     save_to_topic: bool = True
     retrieval: ReviewRetrievalConfig = Field(default_factory=ReviewRetrievalConfig)
 
@@ -247,6 +247,45 @@ class ReviewSectionDraftResponse(BaseModel):
     verification: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     status: str = "drafted"
+
+
+class ReviewLLMTraceResponse(BaseModel):
+    id: int
+    stage: str
+    model: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    latency_ms: int = 0
+    error: str = ""
+    input: dict[str, Any] = Field(default_factory=dict)
+    output: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime | None = None
+
+
+class ReviewRunSummaryResponse(BaseModel):
+    id: int
+    topic_id: int
+    topic_title: str = ""
+    mode: str
+    model: str
+    status: str
+    paper_count: int = 0
+    evidence_count: int = 0
+    section_count: int = 0
+    created_at: datetime | None = None
+    finished_at: datetime | None = None
+    latency_ms: int = 0
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    cost: dict[str, Any] = Field(default_factory=dict)
+    review_preview: str = ""
+
+
+class ReviewRunListResponse(BaseModel):
+    items: list[ReviewRunSummaryResponse]
+    total: int
+    limit: int
+    offset: int
 
 
 class LiteratureReviewV2Response(BaseModel):
@@ -280,8 +319,13 @@ class ReviewRunDetailResponse(BaseModel):
     plan: dict[str, Any] = Field(default_factory=dict)
     metrics: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
+    cost: dict[str, Any] = Field(default_factory=dict)
     evidence: list[ReviewEvidenceResponse] = Field(default_factory=list)
     sections: list[ReviewSectionDraftResponse] = Field(default_factory=list)
+    traces: list[ReviewLLMTraceResponse] = Field(default_factory=list)
+    created_at: datetime | None = None
+    finished_at: datetime | None = None
+    latency_ms: int = 0
 
 
 class AdminUserResponse(BaseModel):
