@@ -175,6 +175,12 @@ export default function App() {
   const [reviewRuns, setReviewRuns] = useState([]);
   const [isLoadingReviewRuns, setIsLoadingReviewRuns] = useState(false);
   const [isLoadingReviewRunDetail, setIsLoadingReviewRunDetail] = useState(false);
+  const [preparedReviewPlan, setPreparedReviewPlan] = useState(null);
+  const [editableReviewPlan, setEditableReviewPlan] = useState(null);
+  const [isPreparingReviewPlan, setIsPreparingReviewPlan] = useState(false);
+  const [isApprovingReviewPlan, setIsApprovingReviewPlan] = useState(false);
+  const [isGeneratingApprovedReview, setIsGeneratingApprovedReview] = useState(false);
+  const [reviewPlanWarnings, setReviewPlanWarnings] = useState([]);
   const [annotationsDraft, setAnnotationsDraft] = useState({});
   const [excludedKeywordsByTopic, setExcludedKeywordsByTopic] = useState({});
 
@@ -340,6 +346,9 @@ export default function App() {
   useEffect(() => {
     if (!token || !selectedTopicId) return;
     setReviewRunDetail(null);
+    setPreparedReviewPlan(null);
+    setEditableReviewPlan(null);
+    setReviewPlanWarnings([]);
     refreshUserProfile();
     refreshAnnotationKeywords();
     loadSearchHistory();
@@ -545,10 +554,125 @@ export default function App() {
     try {
       await api(`/review-runs/${reviewRunId}`, "DELETE", token);
       if (reviewRunDetail?.id === reviewRunId) setReviewRunDetail(null);
+      if (preparedReviewPlan?.review_run_id === reviewRunId) {
+        setPreparedReviewPlan(null);
+        setEditableReviewPlan(null);
+        setReviewPlanWarnings([]);
+      }
       await loadReviewRuns();
       setNoticeWithToast("Review run deleted.");
     } catch (e) {
       setErrorWithToast(e.message);
+    }
+  }
+
+  function updatePlanSection(index, patch) {
+    setEditableReviewPlan((prev) => {
+      if (!prev) return prev;
+      const sections = [...(prev.sections || [])];
+      sections[index] = { ...sections[index], ...patch };
+      return { ...prev, sections };
+    });
+  }
+
+  async function prepareEvidenceFirstReviewPlan() {
+    if (!selectedTopicId || !token) return;
+    setIsPreparingReviewPlan(true);
+    setError("");
+    try {
+      const data = await api("/review-plan", "POST", token, {
+        topic_id: selectedTopicId,
+        mode: "evidence_first",
+        max_papers: null,
+        max_sections: 5,
+        retrieval: {
+          chunk_k_per_paper: 3,
+          use_fulltext: true,
+          use_abstract_fallback: true,
+        },
+      });
+      setPreparedReviewPlan(data);
+      const pl = data.plan && typeof data.plan === "object" ? data.plan : {};
+      setEditableReviewPlan({
+        sections: Array.isArray(pl.sections) ? pl.sections.map((s) => ({ ...s })) : [],
+        warnings: Array.isArray(pl.warnings) ? [...pl.warnings] : [],
+        must_not_claim: Array.isArray(pl.must_not_claim) ? [...pl.must_not_claim] : [],
+      });
+      setReviewPlanWarnings(data.warnings || []);
+      await loadReviewRuns();
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setIsPreparingReviewPlan(false);
+    }
+  }
+
+  async function approveEvidenceFirstReviewPlan() {
+    if (!token || !preparedReviewPlan?.review_run_id || !editableReviewPlan) return;
+    setIsApprovingReviewPlan(true);
+    try {
+      const data = await api(`/review-runs/${preparedReviewPlan.review_run_id}/plan`, "PATCH", token, {
+        plan: editableReviewPlan,
+        approval_notes: "",
+      });
+      setPreparedReviewPlan((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: data.status,
+              plan_status: data.plan_status,
+              plan: data.approved_plan,
+            }
+          : null
+      );
+      const ap = data.approved_plan && typeof data.approved_plan === "object" ? data.approved_plan : {};
+      setEditableReviewPlan({
+        sections: Array.isArray(ap.sections) ? ap.sections.map((s) => ({ ...s })) : [],
+        warnings: Array.isArray(ap.warnings) ? [...ap.warnings] : [],
+        must_not_claim: Array.isArray(ap.must_not_claim) ? [...ap.must_not_claim] : [],
+      });
+      setReviewPlanWarnings(data.warnings || []);
+      await loadReviewRuns();
+      setNoticeWithToast("Review plan approved.");
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setIsApprovingReviewPlan(false);
+    }
+  }
+
+  async function generateApprovedReview() {
+    if (!token || !preparedReviewPlan?.review_run_id) return;
+    setIsGeneratingApprovedReview(true);
+    setReviewLoading(true);
+    try {
+      const data = await api(`/review-runs/${preparedReviewPlan.review_run_id}/generate`, "POST", token, {
+        save_to_topic: true,
+        force: false,
+      });
+      setReviewText(data.review || "");
+      const metrics = data.metrics && typeof data.metrics === "object" ? data.metrics : {};
+      setReviewMeta({
+        paperCount: data.paper_count || 0,
+        cached: false,
+        topicTitle: data.topic_title || selectedTopic?.title || "",
+        evidenceFirst: true,
+        evidenceCount: data.evidence_count,
+        sectionCount: data.section_count,
+        reviewRunId: data.review_run_id,
+        warnings: data.warnings || [],
+        status: data.status,
+        cachedEvidenceCount: data.cached_evidence_count,
+        metrics,
+      });
+      await refreshTopics();
+      await loadReviewRuns();
+      setNoticeWithToast("Review generated from approved plan.");
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setIsGeneratingApprovedReview(false);
+      setReviewLoading(false);
     }
   }
 
@@ -1794,6 +1918,139 @@ onClick={() => setSelectedTopicId(topic.id)}
                     </button>
                     <button className="button button-secondary" onClick={() => exportCitations("bibtex")}>Export BibTeX</button>
                     <button className="button button-secondary" onClick={() => exportCitations("apa")}>Export APA</button>
+                  </div>
+                  <div
+                    className="muted-line"
+                    style={{
+                      marginTop: "0.75rem",
+                      padding: "0.75rem",
+                      border: "1px solid #e0e8e8",
+                      borderRadius: "8px",
+                      background: "#fafcfc",
+                      fontSize: "0.86rem",
+                    }}
+                  >
+                    <p className="panel-kicker" style={{ marginBottom: "0.4rem" }}>
+                      Plan approval
+                    </p>
+                    <div className="button-row" style={{ flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        onClick={prepareEvidenceFirstReviewPlan}
+                        disabled={isPreparingReviewPlan || reviewLoading}
+                      >
+                        {isPreparingReviewPlan ? "Preparing…" : "Prepare evidence-first plan"}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        onClick={approveEvidenceFirstReviewPlan}
+                        disabled={!editableReviewPlan?.sections?.length || isApprovingReviewPlan}
+                      >
+                        {isApprovingReviewPlan ? "Saving…" : "Approve plan"}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-primary"
+                        onClick={generateApprovedReview}
+                        disabled={!preparedReviewPlan?.review_run_id || isGeneratingApprovedReview}
+                      >
+                        {isGeneratingApprovedReview ? "Generating…" : "Generate from approved plan"}
+                      </button>
+                    </div>
+                    {preparedReviewPlan?.review_run_id > 0 && (
+                      <p style={{ fontSize: "0.82rem", marginTop: "0.35rem" }}>
+                        Run #{preparedReviewPlan.review_run_id} · {preparedReviewPlan.status} · plan{" "}
+                        {preparedReviewPlan.plan_status || "—"}
+                      </p>
+                    )}
+                    {reviewPlanWarnings.length > 0 && (
+                      <ul style={{ fontSize: "0.82rem", margin: "0.35rem 0 0 1rem" }}>
+                        {reviewPlanWarnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {editableReviewPlan?.sections?.map((section, index) => (
+                      <div key={index} style={{ marginTop: "0.65rem", paddingTop: "0.5rem", borderTop: "1px solid #e8eeee" }}>
+                        <div style={{ fontSize: "0.78rem", fontWeight: 600 }}>Section {index + 1}</div>
+                        <input
+                          className="field"
+                          style={{ width: "100%", marginTop: "0.25rem" }}
+                          value={section.title || ""}
+                          onChange={(e) => updatePlanSection(index, { title: e.target.value })}
+                          placeholder="Title"
+                        />
+                        <textarea
+                          className="field"
+                          style={{ width: "100%", marginTop: "0.25rem", minHeight: "48px" }}
+                          value={section.purpose || ""}
+                          onChange={(e) => updatePlanSection(index, { purpose: e.target.value })}
+                          placeholder="Purpose"
+                        />
+                        <textarea
+                          className="field"
+                          style={{ width: "100%", marginTop: "0.25rem", minHeight: "56px" }}
+                          value={(section.questions || []).join("\n")}
+                          onChange={(e) =>
+                            updatePlanSection(index, {
+                              questions: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean),
+                            })
+                          }
+                          placeholder="One question per line"
+                        />
+                        <input
+                          className="field"
+                          style={{ width: "100%", marginTop: "0.25rem" }}
+                          value={(section.evidence_ids || []).join(", ")}
+                          onChange={(e) =>
+                            updatePlanSection(index, {
+                              evidence_ids: e.target.value
+                                .split(",")
+                                .map((x) => parseInt(x.trim(), 10))
+                                .filter((x) => !Number.isNaN(x)),
+                            })
+                          }
+                          placeholder="Evidence IDs, e.g. 1, 2, 3"
+                        />
+                      </div>
+                    ))}
+                    {editableReviewPlan && (
+                      <div style={{ marginTop: "0.5rem" }}>
+                        <div style={{ fontSize: "0.78rem", fontWeight: 600 }}>Must not claim (one per line)</div>
+                        <textarea
+                          className="field"
+                          style={{ width: "100%", marginTop: "0.25rem", minHeight: "44px" }}
+                          value={(editableReviewPlan.must_not_claim || []).join("\n")}
+                          onChange={(e) =>
+                            setEditableReviewPlan((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    must_not_claim: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean),
+                                  }
+                                : prev
+                            )
+                          }
+                        />
+                      </div>
+                    )}
+                    {preparedReviewPlan?.evidence?.length > 0 && (
+                      <div style={{ marginTop: "0.65rem" }}>
+                        <div style={{ fontSize: "0.82rem", fontWeight: 600 }}>Evidence cards</div>
+                        {(preparedReviewPlan.evidence || []).map((ev) => (
+                          <details key={ev.id} style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>
+                            <summary>
+                              #{ev.id}: {ev.title} ({ev.year || "—"})
+                            </summary>
+                            <pre style={{ maxHeight: "140px", overflow: "auto", fontSize: "0.72rem" }}>
+                              {JSON.stringify(ev.evidence, null, 2)}
+                            </pre>
+                          </details>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   {selectedTopic && (
                     <div className="muted-line" style={{ marginTop: "0.75rem", fontSize: "0.86rem" }}>
