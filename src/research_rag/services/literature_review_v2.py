@@ -263,6 +263,7 @@ def build_section_responses(section_drafts: list) -> list[dict]:
         cit = safe_json_loads(draft.citations_json, [])
         if not isinstance(cit, list):
             cit = []
+        cit = [x for x in cit if isinstance(x, dict)]
         ver = safe_json_loads(draft.verification_json, {})
         if not isinstance(ver, dict):
             ver = {}

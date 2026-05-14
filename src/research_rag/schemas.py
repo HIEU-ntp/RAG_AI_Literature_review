@@ -219,7 +219,7 @@ class LiteratureReviewV2Request(BaseModel):
     topic_id: int
     mode: str = "evidence_first"
     max_papers: int | None = None
-    max_sections: int = Field(default=5, ge=1, le=6)
+    max_sections: int = Field(default=5)
     save_to_topic: bool = True
     retrieval: ReviewRetrievalConfig = Field(default_factory=ReviewRetrievalConfig)
 

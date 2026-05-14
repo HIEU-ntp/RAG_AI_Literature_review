@@ -1836,7 +1836,13 @@ def literature_review_v2(
     if payload.mode != "evidence_first":
         raise HTTPException(
             status_code=400,
-            detail="Phase 1 only supports mode='evidence_first'",
+            detail="Literature review v2 only supports mode='evidence_first'.",
+        )
+
+    if payload.max_sections < 1 or payload.max_sections > 6:
+        raise HTTPException(
+            status_code=400,
+            detail="max_sections must be between 1 and 6",
         )
 
     try:
@@ -1929,6 +1935,7 @@ def get_review_run(
         cj = safe_json_loads(sec.citations_json, [])
         if not isinstance(cj, list):
             cj = []
+        cj = [x for x in cj if isinstance(x, dict)]
         vj = safe_json_loads(sec.verification_json, {})
         if not isinstance(vj, dict):
             vj = {}
