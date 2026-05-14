@@ -4,12 +4,13 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session, joinedload
 
-from ..clients.openai_client import chat_text
-from ..models import ReadingListItem, ResearchTopic, ReviewEvidence, ReviewRun
+from ..models import ReadingListItem, ResearchTopic, ReviewEvidence, ReviewRun, ReviewSectionDraft
 from ..settings import settings
 from .review_extraction import extract_evidence_card
+from .review_planning import build_review_plan
+from .review_synthesis import synthesize_section
 from .review_utils import safe_json_dumps, safe_json_loads
-from .search_tracing import log_llm_trace
+from .review_verification import verify_section
 
 
 def build_evidence_first_review(
@@ -19,11 +20,14 @@ def build_evidence_first_review(
     user_id: int,
     mode: str = "evidence_first",
     max_papers: int | None = None,
+    max_sections: int = 5,
     chunk_k_per_paper: int = 3,
     use_fulltext: bool = True,
     use_abstract_fallback: bool = True,
     save_to_topic: bool = True,
 ) -> dict:
+    max_sections = max(1, min(max_sections, 6))
+
     topic = (
         db.query(ResearchTopic)
         .filter(ResearchTopic.id == topic_id, ResearchTopic.user_id == user_id)
@@ -54,12 +58,15 @@ def build_evidence_first_review(
             "topic_title": topic.title,
             "paper_count": 0,
             "evidence_count": 0,
+            "section_count": 0,
             "mode": mode,
             "status": "empty",
             "review": "No saved papers yet. Save papers to the reading list before generating a literature review.",
+            "plan": {},
             "metrics": {},
             "warnings": ["No saved papers for this topic."],
             "cached_evidence_count": 0,
+            "sections": [],
         }
 
     review_run = ReviewRun(
@@ -74,6 +81,7 @@ def build_evidence_first_review(
                 "topic_id": topic_id,
                 "mode": mode,
                 "max_papers": max_papers,
+                "max_sections": max_sections,
                 "chunk_k_per_paper": chunk_k_per_paper,
                 "use_fulltext": use_fulltext,
                 "use_abstract_fallback": use_abstract_fallback,
@@ -86,7 +94,7 @@ def build_evidence_first_review(
     db.flush()
 
     cached_evidence_count = 0
-    warnings: list[str] = []
+    extraction_warnings: list[str] = []
 
     try:
         evidence_items: list[ReviewEvidence] = []
@@ -106,34 +114,67 @@ def build_evidence_first_review(
 
             evidence_warnings = safe_json_loads(evidence.warnings_json, [])
             if isinstance(evidence_warnings, list):
-                warnings.extend(str(w) for w in evidence_warnings)
+                extraction_warnings.extend(str(w) for w in evidence_warnings)
             evidence_items.append(evidence)
 
-        final_review, generation_usage = generate_review_from_evidence(
+        plan = build_review_plan(
             db,
             review_run=review_run,
             topic=topic,
             evidence_items=evidence_items,
+            max_sections=max_sections,
         )
+
+        evidence_by_id = {ev.id: ev for ev in evidence_items}
+        must_not_claim = plan.get("must_not_claim", [])
+        if not isinstance(must_not_claim, list):
+            must_not_claim = []
+        must_not_claim = [str(x) for x in must_not_claim]
+
+        section_drafts: list[ReviewSectionDraft] = []
+        for idx, section in enumerate(plan.get("sections", []), start=1):
+            draft = synthesize_section(
+                db,
+                review_run=review_run,
+                section=section,
+                evidence_by_id=evidence_by_id,
+                must_not_claim=must_not_claim,
+                section_order=idx,
+            )
+            verify_section(
+                db,
+                review_run=review_run,
+                draft=draft,
+                evidence_by_id=evidence_by_id,
+            )
+            section_drafts.append(draft)
+
+        final_review = assemble_final_review(topic.title, section_drafts, plan)
 
         evidence_summary = build_evidence_summary(evidence_items)
         metrics = build_review_metrics(
             evidence_items=evidence_items,
+            section_drafts=section_drafts,
             cached_evidence_count=cached_evidence_count,
             final_review=final_review,
         )
 
+        plan_warnings = plan.get("warnings") or []
+        if not isinstance(plan_warnings, list):
+            plan_warnings = []
+        plan_warnings_str = [str(w) for w in plan_warnings]
+        combined_warnings = plan_warnings_str + collect_section_warnings(section_drafts) + extraction_warnings
+
+        review_run.plan_json = safe_json_dumps(plan)
         review_run.final_review = final_review
         review_run.status = "completed"
         review_run.evidence_count = len(evidence_items)
+        review_run.section_count = len(section_drafts)
         review_run.evidence_summary_json = safe_json_dumps(evidence_summary)
         review_run.metrics_json = safe_json_dumps(metrics)
-        review_run.warnings_json = safe_json_dumps(warnings)
+        review_run.warnings_json = safe_json_dumps(combined_warnings)
         review_run.cost_json = safe_json_dumps(
-            {
-                "generation_usage": generation_usage,
-                "note": "Extraction token usage is stored in LLMTrace rows.",
-            }
+            {"phase": "section_pipeline_v2", "note": "Per-stage token usage stored in LLMTrace rows."}
         )
         review_run.finished_at = datetime.utcnow()
         review_run.latency_ms = int(
@@ -153,12 +194,15 @@ def build_evidence_first_review(
             "topic_title": topic.title,
             "paper_count": len(items),
             "evidence_count": len(evidence_items),
+            "section_count": len(section_drafts),
             "mode": mode,
             "status": review_run.status,
             "review": final_review,
+            "plan": plan,
             "metrics": metrics,
-            "warnings": warnings,
+            "warnings": combined_warnings,
             "cached_evidence_count": cached_evidence_count,
+            "sections": build_section_responses(section_drafts),
         }
 
     except Exception as exc:
@@ -173,103 +217,74 @@ def build_evidence_first_review(
         raise
 
 
-def generate_review_from_evidence(
-    db: Session,
-    *,
-    review_run: ReviewRun,
-    topic: ResearchTopic,
-    evidence_items: list[ReviewEvidence],
-) -> tuple[str, dict]:
-    evidence_cards = []
-    for ev in evidence_items:
-        evidence_cards.append(
+def assemble_final_review(topic_title: str, section_drafts: list, plan: dict) -> str:
+    parts = [f"# Literature Review: {topic_title}".strip(), ""]
+
+    for draft in sorted(section_drafts, key=lambda item: item.section_order):
+        parts.append(f"## {draft.title}")
+        parts.append("")
+        parts.append((draft.section_text or "").strip())
+        parts.append("")
+
+    warnings = plan.get("warnings") or []
+    if isinstance(warnings, list) and warnings:
+        parts.append("## Coverage Notes")
+        parts.append("")
+        for warning in warnings:
+            parts.append(f"- {warning}")
+        parts.append("")
+
+    return "\n".join(parts).strip()
+
+
+def collect_section_warnings(section_drafts: list) -> list[str]:
+    warnings: list[str] = []
+    for draft in section_drafts:
+        for warning in safe_json_loads(draft.warnings_json, []):
+            warnings.append(f"{draft.title}: {str(warning)}")
+    return warnings
+
+
+def build_section_responses(section_drafts: list) -> list[dict]:
+    sections = []
+    for draft in sorted(section_drafts, key=lambda item: item.section_order):
+        q = safe_json_loads(draft.questions_json, [])
+        if not isinstance(q, list):
+            q = []
+        eids = safe_json_loads(draft.evidence_ids_json, [])
+        if not isinstance(eids, list):
+            eids = []
+        eids_int = []
+        for x in eids:
+            try:
+                eids_int.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        cit = safe_json_loads(draft.citations_json, [])
+        if not isinstance(cit, list):
+            cit = []
+        ver = safe_json_loads(draft.verification_json, {})
+        if not isinstance(ver, dict):
+            ver = {}
+        w = safe_json_loads(draft.warnings_json, [])
+        if not isinstance(w, list):
+            w = []
+        sections.append(
             {
-                "evidence_id": ev.id,
-                "paper_id": ev.paper_id,
-                "title": ev.title,
-                "year": ev.year,
-                "authors": ev.authors,
-                "venue": ev.venue,
-                "confidence": ev.confidence,
-                "evidence": safe_json_loads(ev.evidence_json, {}),
+                "id": draft.id,
+                "section_order": draft.section_order,
+                "title": draft.title,
+                "purpose": draft.purpose,
+                "questions": [str(x) for x in q],
+                "evidence_ids": eids_int,
+                "section_text": draft.section_text,
+                "citations": cit,
+                "verification": ver,
+                "warnings": [str(x) for x in w],
+                "status": draft.status,
             }
         )
-
-    system_prompt = (
-        "You write an academic literature review from structured evidence cards. "
-        "Use only the provided evidence. "
-        "Do not invent papers, methods, datasets, findings, or citations. "
-        "Use citation markers like [PAPER_ID] or [PAPER_ID; PAPER_ID] after substantive claims. "
-        "Prefer conservative wording when evidence is limited."
-    )
-
-    user_text = (
-        f"Topic title: {topic.title}\n"
-        f"Topic description: {topic.description}\n\n"
-        "Write a concise literature review with these sections:\n"
-        "1. Background and motivation\n"
-        "2. Main methods and technical approaches\n"
-        "3. Key findings and comparisons\n"
-        "4. Limitations and research gaps\n"
-        "5. Summary of future directions\n\n"
-        "Rules:\n"
-        "- Use only the evidence cards below.\n"
-        "- Cite papers using [PAPER_ID].\n"
-        "- Do not claim a method is best unless directly supported.\n"
-        "- If evidence is limited, state that the evidence is limited.\n"
-        "- Write in clear academic English.\n\n"
-        f"Evidence cards:\n{safe_json_dumps(evidence_cards)}"
-    )
-
-    review, usage = chat_text(
-        system_prompt=system_prompt,
-        user_text=user_text,
-        model=settings.openai_review_model,
-        temperature=0.2,
-    )
-
-    if not review.strip():
-        review = fallback_review(topic, evidence_items)
-
-    log_llm_trace(
-        db,
-        user_id=review_run.user_id,
-        topic_id=review_run.topic_id,
-        stage="review_generate",
-        model=usage.get("model", settings.openai_review_model),
-        input_data={
-            "review_run_id": review_run.id,
-            "evidence_count": len(evidence_items),
-        },
-        output_data={
-            "review_preview": review[:1200],
-        },
-        prompt_tokens=usage.get("prompt_tokens", 0),
-        completion_tokens=usage.get("completion_tokens", 0),
-        total_tokens=usage.get("total_tokens", 0),
-        latency_ms=usage.get("latency_ms", 0),
-        error=usage.get("error", ""),
-    )
-
-    return review, usage
-
-
-def fallback_review(topic: ResearchTopic, evidence_items: list[ReviewEvidence]) -> str:
-    lines = [f"# Literature Review: {topic.title}", ""]
-    lines.append(
-        "The saved papers collectively address the topic, but the model could not generate a full review. "
-        "Below is a structured evidence summary that can be used as a draft basis."
-    )
-    lines.append("")
-    for ev in evidence_items:
-        data = safe_json_loads(ev.evidence_json, {})
-        lines.append(f"## {ev.title} [{ev.paper_id}]")
-        lines.append(f"- Problem: {data.get('research_problem', '')}")
-        lines.append(f"- Method: {data.get('method', '')}")
-        lines.append(f"- Findings: {', '.join(data.get('main_findings', []) or [])}")
-        lines.append(f"- Limitations: {', '.join(data.get('limitations', []) or [])}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    return sections
 
 
 def build_evidence_summary(evidence_items: list[ReviewEvidence]) -> list[dict]:
@@ -294,6 +309,7 @@ def build_evidence_summary(evidence_items: list[ReviewEvidence]) -> list[dict]:
 def build_review_metrics(
     *,
     evidence_items: list[ReviewEvidence],
+    section_drafts: list[ReviewSectionDraft],
     cached_evidence_count: int,
     final_review: str,
 ) -> dict:
@@ -308,10 +324,35 @@ def build_review_metrics(
         else 0.0
     )
 
+    verification_outputs = [safe_json_loads(d.verification_json, {}) for d in section_drafts]
+    ratios = [
+        float(v.get("supported_paragraph_ratio", 0.0) or 0.0)
+        for v in verification_outputs
+        if isinstance(v, dict)
+    ]
+    avg_supported_ratio = sum(ratios) / len(ratios) if ratios else 0.0
+
+    unsupported_issue_count = 0
+    weak_issue_count = 0
+    for v in verification_outputs:
+        if not isinstance(v, dict):
+            continue
+        for issue in v.get("issues", []) or []:
+            if not isinstance(issue, dict):
+                continue
+            if issue.get("status") == "UNSUPPORTED":
+                unsupported_issue_count += 1
+            elif issue.get("status") == "WEAKLY_SUPPORTED":
+                weak_issue_count += 1
+
     return {
         "evidence_count": len(evidence_items),
+        "section_count": len(section_drafts),
         "cached_evidence_count": cached_evidence_count,
         "average_evidence_confidence": avg_confidence,
+        "average_supported_paragraph_ratio": avg_supported_ratio,
+        "unsupported_issue_count": unsupported_issue_count,
+        "weakly_supported_issue_count": weak_issue_count,
         "papers_cited_in_review_estimate": papers_used,
         "review_char_count": len(final_review or ""),
     }
