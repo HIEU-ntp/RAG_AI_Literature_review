@@ -58,9 +58,10 @@ from .schemas import (
     QueryVariantTraceResponse,
     ReadingItemResponse,
     RegisterRequest,
-    ReviewEvidenceResponse,
+    ReviewLLMTraceResponse,
     ReviewRunDetailResponse,
-    ReviewSectionDraftResponse,
+    ReviewRunListResponse,
+    ReviewRunSummaryResponse,
     SaveReadingRequest,
     ScoreBreakdown,
     SearchRequest,
@@ -76,6 +77,11 @@ from .schemas import (
 from .services.citations import to_apa, to_bibtex
 from .services.literature_review import build_saved_paper_review
 from .services.literature_review_v2 import build_evidence_first_review
+from .services.review_serialization import (
+    serialize_llm_trace,
+    serialize_review_run_detail,
+    serialize_review_run_summary,
+)
 from .services.live_retrieval import live_rag_search
 from .services.multi_query_retrieval import planned_multi_query_search, hybrid_planned_search
 from .services.paper_context import extract_pdf_text_from_upload, validate_pdf_file
@@ -188,6 +194,9 @@ def _delete_search_run_children(db: Session, search_run_ids: list[int]) -> None:
 def _delete_review_run_children(db: Session, review_run_ids: list[int]) -> None:
     if not review_run_ids:
         return
+    db.query(LLMTrace).filter(LLMTrace.review_run_id.in_(review_run_ids)).delete(
+        synchronize_session=False
+    )
     db.query(ReviewSectionDraft).filter(
         ReviewSectionDraft.review_run_id.in_(review_run_ids)
     ).delete(synchronize_session=False)
@@ -213,6 +222,28 @@ def _fix_review_tables() -> None:
             conn.execute(text("ALTER TABLE review_runs ADD COLUMN plan_json TEXT DEFAULT '{}'"))
 
 
+def _fix_review_trace_tables() -> None:
+    engine = get_engine()
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+
+    if "llm_traces" not in tables:
+        return
+
+    columns = {column["name"] for column in inspector.get_columns("llm_traces")}
+
+    with engine.begin() as conn:
+        if "review_run_id" not in columns:
+            conn.execute(text("ALTER TABLE llm_traces ADD COLUMN review_run_id INTEGER"))
+
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_llm_traces_review_run_id "
+                "ON llm_traces (review_run_id)"
+            )
+        )
+
+
 @app.on_event("startup")
 async def startup_event():
     """Initialize DB schema on first startup"""
@@ -228,6 +259,10 @@ async def startup_event():
             _fix_review_tables()
         except Exception as exc:
             print(f"Warning: review table schema fixer failed: {exc}")
+        try:
+            _fix_review_trace_tables()
+        except Exception as exc:
+            print(f"Warning: review trace table schema fixer failed: {exc}")
     except Exception as e:
         print(f"Warning: DB initialization during startup: {e}")
 
@@ -601,6 +636,17 @@ def cleanup_old_data(
                OR topic_id IN (
                     SELECT id FROM research_topics WHERE user_id != :uid
                )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM llm_traces
+            WHERE review_run_id IN (
+                SELECT id FROM review_runs WHERE user_id != :uid
+            )
             """
         ),
         params,
@@ -1869,112 +1915,128 @@ def literature_review_v2(
     return LiteratureReviewV2Response(**result)
 
 
+@app.get("/review-runs", response_model=ReviewRunListResponse)
+def list_review_runs(
+    topic_id: int | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewRunListResponse:
+    q = db.query(ReviewRun).filter(ReviewRun.user_id == current_user.id)
+
+    if topic_id is not None:
+        q = q.filter(ReviewRun.topic_id == topic_id)
+    if status:
+        q = q.filter(ReviewRun.status == status)
+
+    total = q.count()
+    runs = (
+        q.options(joinedload(ReviewRun.topic))
+        .order_by(ReviewRun.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+    items = [ReviewRunSummaryResponse(**serialize_review_run_summary(r)) for r in runs]
+    return ReviewRunListResponse(items=items, total=total, limit=limit, offset=offset)
+
+
 @app.get("/review-runs/{review_run_id}", response_model=ReviewRunDetailResponse)
 def get_review_run(
     review_run_id: int,
+    include_traces: bool = Query(default=True),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ReviewRunDetailResponse:
     run = (
         db.query(ReviewRun)
-        .options(joinedload(ReviewRun.evidence_items), joinedload(ReviewRun.section_drafts))
+        .options(
+            joinedload(ReviewRun.evidence_items),
+            joinedload(ReviewRun.section_drafts),
+            joinedload(ReviewRun.topic),
+        )
         .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
         .first()
     )
     if not run:
         raise HTTPException(status_code=404, detail="Review run not found")
 
-    topic = run.topic
-
-    evidence_responses = []
-    for ev in sorted(run.evidence_items, key=lambda item: item.id):
-        ev_data = safe_json_loads(ev.evidence_json, {})
-        if not isinstance(ev_data, dict):
-            ev_data = {}
-        w = safe_json_loads(ev.warnings_json, [])
-        if not isinstance(w, list):
-            w = []
-        evidence_responses.append(
-            ReviewEvidenceResponse(
-                id=ev.id,
-                paper_id=ev.paper_id,
-                reading_list_item_id=ev.reading_list_item_id,
-                title=ev.title,
-                year=ev.year,
-                confidence=ev.confidence,
-                evidence=ev_data,
-                warnings=[str(x) for x in w],
+    trace_rows: list[LLMTrace] = []
+    if include_traces:
+        trace_rows = (
+            db.query(LLMTrace)
+            .filter(
+                LLMTrace.review_run_id == run.id,
+                LLMTrace.user_id == current_user.id,
             )
+            .order_by(LLMTrace.created_at.asc(), LLMTrace.id.asc())
+            .all()
         )
 
-    m = safe_json_loads(run.metrics_json, {})
-    if not isinstance(m, dict):
-        m = {}
-    rw = safe_json_loads(run.warnings_json, [])
-    if not isinstance(rw, list):
-        rw = []
+    return ReviewRunDetailResponse(**serialize_review_run_detail(run, traces=trace_rows))
 
-    plan = safe_json_loads(run.plan_json, {})
-    if not isinstance(plan, dict):
-        plan = {}
 
-    section_responses: list[ReviewSectionDraftResponse] = []
-    for sec in sorted(run.section_drafts, key=lambda item: item.section_order):
-        qj = safe_json_loads(sec.questions_json, [])
-        if not isinstance(qj, list):
-            qj = []
-        ej = safe_json_loads(sec.evidence_ids_json, [])
-        if not isinstance(ej, list):
-            ej = []
-        eids: list[int] = []
-        for x in ej:
-            try:
-                eids.append(int(x))
-            except (TypeError, ValueError):
-                continue
-        cj = safe_json_loads(sec.citations_json, [])
-        if not isinstance(cj, list):
-            cj = []
-        cj = [x for x in cj if isinstance(x, dict)]
-        vj = safe_json_loads(sec.verification_json, {})
-        if not isinstance(vj, dict):
-            vj = {}
-        wj = safe_json_loads(sec.warnings_json, [])
-        if not isinstance(wj, list):
-            wj = []
-        section_responses.append(
-            ReviewSectionDraftResponse(
-                id=sec.id,
-                section_order=sec.section_order,
-                title=sec.title,
-                purpose=sec.purpose,
-                questions=[str(x) for x in qj],
-                evidence_ids=eids,
-                section_text=sec.section_text,
-                citations=cj,
-                verification=vj,
-                warnings=[str(x) for x in wj],
-                status=sec.status,
-            )
-        )
-
-    return ReviewRunDetailResponse(
-        id=run.id,
-        topic_id=run.topic_id,
-        topic_title=topic.title if topic else "",
-        mode=run.mode,
-        model=run.model,
-        status=run.status,
-        paper_count=run.paper_count,
-        evidence_count=run.evidence_count,
-        section_count=run.section_count,
-        final_review=run.final_review,
-        plan=plan,
-        metrics=m,
-        warnings=[str(x) for x in rw],
-        evidence=evidence_responses,
-        sections=section_responses,
+@app.get("/review-runs/{review_run_id}/traces", response_model=list[ReviewLLMTraceResponse])
+def get_review_run_traces(
+    review_run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[ReviewLLMTraceResponse]:
+    run = (
+        db.query(ReviewRun)
+        .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
+        .first()
     )
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    rows = (
+        db.query(LLMTrace)
+        .filter(
+            LLMTrace.review_run_id == review_run_id,
+            LLMTrace.user_id == current_user.id,
+        )
+        .order_by(LLMTrace.created_at.asc(), LLMTrace.id.asc())
+        .all()
+    )
+
+    return [ReviewLLMTraceResponse(**serialize_llm_trace(t)) for t in rows]
+
+
+@app.delete("/review-runs/{review_run_id}")
+def delete_review_run(
+    review_run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    run = (
+        db.query(ReviewRun)
+        .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
+        .first()
+    )
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    db.query(LLMTrace).filter(
+        LLMTrace.review_run_id == review_run_id,
+        LLMTrace.user_id == current_user.id,
+    ).delete(synchronize_session=False)
+
+    db.query(ReviewSectionDraft).filter(
+        ReviewSectionDraft.review_run_id == review_run_id
+    ).delete(synchronize_session=False)
+
+    db.query(ReviewEvidence).filter(
+        ReviewEvidence.review_run_id == review_run_id
+    ).delete(synchronize_session=False)
+
+    db.delete(run)
+    db.commit()
+
+    return {"status": "deleted", "review_run_id": review_run_id}
 
 
 @app.put("/topics/{topic_id}/review", response_model=TopicResponse)
