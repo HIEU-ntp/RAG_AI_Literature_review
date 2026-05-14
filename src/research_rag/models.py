@@ -335,6 +335,11 @@ class ReviewRun(Base):
 
     request_json: Mapped[str] = mapped_column(Text, default="{}")
     plan_json: Mapped[str] = mapped_column(Text, default="{}")
+    plan_status: Mapped[str] = mapped_column(String(32), default="draft", index=True)
+    approved_plan_json: Mapped[str] = mapped_column(Text, default="{}")
+    approval_notes: Mapped[str] = mapped_column(Text, default="")
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    generated_from_approved_plan: Mapped[bool] = mapped_column(default=False)
     evidence_summary_json: Mapped[str] = mapped_column(Text, default="[]")
     warnings_json: Mapped[str] = mapped_column(Text, default="[]")
     metrics_json: Mapped[str] = mapped_column(Text, default="{}")

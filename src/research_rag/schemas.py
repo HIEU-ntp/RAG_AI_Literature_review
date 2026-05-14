@@ -215,6 +215,54 @@ class ReviewRetrievalConfig(BaseModel):
     use_abstract_fallback: bool = True
 
 
+class ReviewPlanSection(BaseModel):
+    title: str
+    purpose: str = ""
+    questions: list[str] = Field(default_factory=list)
+    evidence_ids: list[int] = Field(default_factory=list)
+
+
+class ReviewPlanPrepareRequest(BaseModel):
+    topic_id: int
+    mode: str = "evidence_first"
+    max_papers: int | None = None
+    max_sections: int = Field(default=5)
+    retrieval: ReviewRetrievalConfig = Field(default_factory=ReviewRetrievalConfig)
+
+
+class ReviewPlanPrepareResponse(BaseModel):
+    review_run_id: int
+    topic_id: int
+    topic_title: str
+    status: str
+    plan_status: str
+    paper_count: int
+    evidence_count: int
+    plan: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    evidence: list[ReviewEvidenceResponse] = Field(default_factory=list)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    cached_evidence_count: int = 0
+
+
+class ReviewPlanApprovalRequest(BaseModel):
+    plan: dict[str, Any]
+    approval_notes: str = ""
+
+
+class ReviewPlanApprovalResponse(BaseModel):
+    review_run_id: int
+    status: str
+    plan_status: str
+    approved_plan: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ReviewGenerateFromPlanRequest(BaseModel):
+    save_to_topic: bool = True
+    force: bool = False
+
+
 class LiteratureReviewV2Request(BaseModel):
     topic_id: int
     mode: str = "evidence_first"
@@ -270,6 +318,8 @@ class ReviewRunSummaryResponse(BaseModel):
     mode: str
     model: str
     status: str
+    plan_status: str = ""
+    generated_from_approved_plan: bool = False
     paper_count: int = 0
     evidence_count: int = 0
     section_count: int = 0
@@ -312,6 +362,12 @@ class ReviewRunDetailResponse(BaseModel):
     mode: str
     model: str
     status: str
+    error: str = ""
+    plan_status: str = ""
+    approved_plan: dict[str, Any] = Field(default_factory=dict)
+    approval_notes: str = ""
+    approved_at: datetime | None = None
+    generated_from_approved_plan: bool = False
     paper_count: int
     evidence_count: int
     section_count: int = 0

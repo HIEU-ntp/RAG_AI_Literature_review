@@ -94,6 +94,8 @@ def serialize_review_run_summary(run: ReviewRun) -> dict[str, Any]:
         "mode": run.mode,
         "model": run.model,
         "status": run.status,
+        "plan_status": getattr(run, "plan_status", "") or "",
+        "generated_from_approved_plan": bool(getattr(run, "generated_from_approved_plan", False)),
         "paper_count": run.paper_count,
         "evidence_count": run.evidence_count,
         "section_count": getattr(run, "section_count", 0) or 0,
@@ -125,6 +127,9 @@ def serialize_review_run_detail(
     cost = safe_json_loads(run.cost_json, {})
     if not isinstance(cost, dict):
         cost = {}
+    approved_plan = safe_json_loads(getattr(run, "approved_plan_json", None), {})
+    if not isinstance(approved_plan, dict):
+        approved_plan = {}
 
     evidence_items = sorted(run.evidence_items, key=lambda item: item.id)
     section_items = sorted(run.section_drafts, key=lambda item: item.section_order)
@@ -136,6 +141,12 @@ def serialize_review_run_detail(
         "mode": run.mode,
         "model": run.model,
         "status": run.status,
+        "error": run.error or "",
+        "plan_status": getattr(run, "plan_status", "") or "",
+        "approved_plan": approved_plan,
+        "approval_notes": getattr(run, "approval_notes", "") or "",
+        "approved_at": getattr(run, "approved_at", None),
+        "generated_from_approved_plan": bool(getattr(run, "generated_from_approved_plan", False)),
         "paper_count": run.paper_count,
         "evidence_count": run.evidence_count,
         "section_count": getattr(run, "section_count", 0) or 0,

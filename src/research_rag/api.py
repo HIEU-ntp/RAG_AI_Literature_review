@@ -58,7 +58,12 @@ from .schemas import (
     QueryVariantTraceResponse,
     ReadingItemResponse,
     RegisterRequest,
+    ReviewGenerateFromPlanRequest,
     ReviewLLMTraceResponse,
+    ReviewPlanApprovalRequest,
+    ReviewPlanApprovalResponse,
+    ReviewPlanPrepareRequest,
+    ReviewPlanPrepareResponse,
     ReviewRunDetailResponse,
     ReviewRunListResponse,
     ReviewRunSummaryResponse,
@@ -76,7 +81,12 @@ from .schemas import (
 )
 from .services.citations import to_apa, to_bibtex
 from .services.literature_review import build_saved_paper_review
-from .services.literature_review_v2 import build_evidence_first_review
+from .services.literature_review_v2 import (
+    build_evidence_first_review,
+    generate_review_from_approved_plan,
+    prepare_evidence_first_review_plan,
+)
+from .services.review_plan_workflow import approve_review_plan
 from .services.review_serialization import (
     serialize_llm_trace,
     serialize_review_run_detail,
@@ -220,6 +230,16 @@ def _fix_review_tables() -> None:
             conn.execute(text("ALTER TABLE review_runs ADD COLUMN section_count INTEGER DEFAULT 0"))
         if "plan_json" not in columns:
             conn.execute(text("ALTER TABLE review_runs ADD COLUMN plan_json TEXT DEFAULT '{}'"))
+        if "plan_status" not in columns:
+            conn.execute(text("ALTER TABLE review_runs ADD COLUMN plan_status VARCHAR(32) DEFAULT 'draft'"))
+        if "approved_plan_json" not in columns:
+            conn.execute(text("ALTER TABLE review_runs ADD COLUMN approved_plan_json TEXT DEFAULT '{}'"))
+        if "approval_notes" not in columns:
+            conn.execute(text("ALTER TABLE review_runs ADD COLUMN approval_notes TEXT DEFAULT ''"))
+        if "approved_at" not in columns:
+            conn.execute(text("ALTER TABLE review_runs ADD COLUMN approved_at DATETIME"))
+        if "generated_from_approved_plan" not in columns:
+            conn.execute(text("ALTER TABLE review_runs ADD COLUMN generated_from_approved_plan INTEGER DEFAULT 0"))
 
 
 def _fix_review_trace_tables() -> None:
@@ -1911,6 +1931,123 @@ def literature_review_v2(
             status_code=500,
             detail=f"Literature review v2 failed: {str(exc)[:500]}",
         )
+
+    return LiteratureReviewV2Response(**result)
+
+
+@app.post("/review-plan", response_model=ReviewPlanPrepareResponse)
+def prepare_review_plan(
+    payload: ReviewPlanPrepareRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewPlanPrepareResponse:
+    if payload.mode != "evidence_first":
+        raise HTTPException(status_code=400, detail="Only mode='evidence_first' is supported in Phase 4")
+
+    if payload.max_sections < 1 or payload.max_sections > 6:
+        raise HTTPException(status_code=400, detail="max_sections must be between 1 and 6")
+
+    topic = (
+        db.query(ResearchTopic)
+        .filter(ResearchTopic.id == payload.topic_id, ResearchTopic.user_id == current_user.id)
+        .first()
+    )
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+
+    try:
+        result = prepare_evidence_first_review_plan(
+            db,
+            topic_id=payload.topic_id,
+            user_id=current_user.id,
+            mode=payload.mode,
+            max_papers=payload.max_papers,
+            max_sections=payload.max_sections,
+            chunk_k_per_paper=payload.retrieval.chunk_k_per_paper,
+            use_fulltext=payload.retrieval.use_fulltext,
+            use_abstract_fallback=payload.retrieval.use_abstract_fallback,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Review plan preparation failed: {str(exc)[:500]}")
+
+    return ReviewPlanPrepareResponse(**result)
+
+
+@app.patch("/review-runs/{review_run_id}/plan", response_model=ReviewPlanApprovalResponse)
+def update_review_run_plan(
+    review_run_id: int,
+    payload: ReviewPlanApprovalRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewPlanApprovalResponse:
+    run = (
+        db.query(ReviewRun)
+        .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
+        .first()
+    )
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    if run.status == "completed":
+        raise HTTPException(status_code=400, detail="Cannot approve plan for a completed review run")
+
+    try:
+        run, warnings = approve_review_plan(
+            db,
+            review_run=run,
+            plan=payload.plan,
+            approval_notes=payload.approval_notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return ReviewPlanApprovalResponse(
+        review_run_id=run.id,
+        status=run.status,
+        plan_status=run.plan_status,
+        approved_plan=safe_json_loads(run.approved_plan_json, {}),
+        warnings=warnings,
+    )
+
+
+@app.post("/review-runs/{review_run_id}/generate", response_model=LiteratureReviewV2Response)
+def generate_review_from_plan(
+    review_run_id: int,
+    payload: ReviewGenerateFromPlanRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> LiteratureReviewV2Response:
+    run = (
+        db.query(ReviewRun)
+        .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
+        .first()
+    )
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    approved_plan = safe_json_loads(run.approved_plan_json, {})
+    draft_plan = safe_json_loads(run.plan_json, {})
+
+    if not approved_plan.get("sections") and not draft_plan.get("sections"):
+        raise HTTPException(status_code=400, detail="Review run has no valid plan")
+
+    if run.plan_status not in {"approved", "completed"} and not approved_plan.get("sections"):
+        raise HTTPException(status_code=400, detail="Please approve the review plan before generation")
+
+    try:
+        result = generate_review_from_approved_plan(
+            db,
+            review_run_id=review_run_id,
+            user_id=current_user.id,
+            save_to_topic=payload.save_to_topic,
+            force=payload.force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Review generation failed: {str(exc)[:500]}")
 
     return LiteratureReviewV2Response(**result)
 
