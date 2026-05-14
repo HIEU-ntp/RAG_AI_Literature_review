@@ -138,6 +138,7 @@ def log_llm_trace(
     db: Session,
     *,
     search_run_id: int | None = None,
+    review_run_id: int | None = None,
     user_id: int | None = None,
     topic_id: int | None = None,
     stage: str,
@@ -153,6 +154,7 @@ def log_llm_trace(
     db.add(
         LLMTrace(
             search_run_id=search_run_id,
+            review_run_id=review_run_id,
             user_id=user_id,
             topic_id=topic_id,
             stage=stage,
