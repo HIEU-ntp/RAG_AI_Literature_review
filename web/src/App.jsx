@@ -172,6 +172,9 @@ export default function App() {
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewMeta, setReviewMeta] = useState(null);
   const [reviewRunDetail, setReviewRunDetail] = useState(null);
+  const [reviewRuns, setReviewRuns] = useState([]);
+  const [isLoadingReviewRuns, setIsLoadingReviewRuns] = useState(false);
+  const [isLoadingReviewRunDetail, setIsLoadingReviewRunDetail] = useState(false);
   const [annotationsDraft, setAnnotationsDraft] = useState({});
   const [excludedKeywordsByTopic, setExcludedKeywordsByTopic] = useState({});
 
@@ -222,10 +225,6 @@ export default function App() {
     () => topics.find((t) => t.id === selectedTopicId) || null,
     [topics, selectedTopicId]
   );
-
-  useEffect(() => {
-    setReviewRunDetail(null);
-  }, [selectedTopicId]);
 
   const relationTypesSig = useMemo(
     () => [...relationTypes].slice().sort().join("|"),
@@ -340,9 +339,11 @@ export default function App() {
 
   useEffect(() => {
     if (!token || !selectedTopicId) return;
+    setReviewRunDetail(null);
     refreshUserProfile();
     refreshAnnotationKeywords();
     loadSearchHistory();
+    loadReviewRuns();
   }, [token, selectedTopicId]);
 
   async function refreshUserProfile() {
@@ -498,6 +499,7 @@ export default function App() {
         metrics,
       });
       await refreshTopics();
+      await loadReviewRuns();
     } catch (e) {
       setErrorWithToast(e.message);
     } finally {
@@ -507,14 +509,52 @@ export default function App() {
     }
   }
 
-  async function loadReviewRunEvidence() {
-    if (!token || !reviewMeta?.reviewRunId) return;
+  async function loadReviewRuns() {
+    if (!token || !selectedTopicId) return;
+    setIsLoadingReviewRuns(true);
     try {
-      const data = await api(`/review-runs/${reviewMeta.reviewRunId}`, "GET", token);
+      const data = await api("/review-runs", "GET", token, null, {
+        topic_id: String(selectedTopicId),
+        limit: "20",
+      });
+      setReviewRuns(data.items || []);
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setIsLoadingReviewRuns(false);
+    }
+  }
+
+  async function openReviewRun(reviewRunId) {
+    if (!token) return;
+    setIsLoadingReviewRunDetail(true);
+    try {
+      const data = await api(`/review-runs/${reviewRunId}`, "GET", token, null, {
+        include_traces: "true",
+      });
       setReviewRunDetail(data);
     } catch (e) {
       setErrorWithToast(e.message);
+    } finally {
+      setIsLoadingReviewRunDetail(false);
     }
+  }
+
+  async function deleteReviewRun(reviewRunId) {
+    if (!window.confirm("Delete this review run?")) return;
+    try {
+      await api(`/review-runs/${reviewRunId}`, "DELETE", token);
+      if (reviewRunDetail?.id === reviewRunId) setReviewRunDetail(null);
+      await loadReviewRuns();
+      setNoticeWithToast("Review run deleted.");
+    } catch (e) {
+      setErrorWithToast(e.message);
+    }
+  }
+
+  async function loadReviewRunEvidence() {
+    if (!token || !reviewMeta?.reviewRunId) return;
+    await openReviewRun(reviewMeta.reviewRunId);
   }
 
   async function refreshUsers() {
@@ -1755,6 +1795,52 @@ onClick={() => setSelectedTopicId(topic.id)}
                     <button className="button button-secondary" onClick={() => exportCitations("bibtex")}>Export BibTeX</button>
                     <button className="button button-secondary" onClick={() => exportCitations("apa")}>Export APA</button>
                   </div>
+                  {selectedTopic && (
+                    <div className="muted-line" style={{ marginTop: "0.75rem", fontSize: "0.86rem" }}>
+                      <p className="panel-kicker" style={{ marginBottom: "0.35rem" }}>Review history</p>
+                      {isLoadingReviewRuns ? (
+                        <span>Loading runs…</span>
+                      ) : reviewRuns.length === 0 ? (
+                        <span>No review runs for this topic yet.</span>
+                      ) : (
+                        <ul style={{ listStyle: "none", padding: 0, margin: 0, maxHeight: "220px", overflow: "auto" }}>
+                          {reviewRuns.map((r) => (
+                            <li
+                              key={r.id}
+                              style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                                gap: "0.35rem",
+                                padding: "0.35rem 0",
+                                borderBottom: "1px solid #e8eeee",
+                              }}
+                            >
+                              <span>
+                                <strong>#{r.id}</strong> · {r.status} ·{" "}
+                                {r.created_at ? new Date(r.created_at).toLocaleString() : "—"}
+                              </span>
+                              <span>
+                                papers {r.paper_count} · evidence {r.evidence_count} · sections {r.section_count ?? 0}
+                              </span>
+                              <span>
+                                est.{" "}
+                                {typeof r.cost?.estimated_cost_usd === "number"
+                                  ? `$${Number(r.cost.estimated_cost_usd).toFixed(4)}`
+                                  : "—"}
+                              </span>
+                              <button type="button" className="button button-secondary button-small" onClick={() => openReviewRun(r.id)} disabled={isLoadingReviewRunDetail}>
+                                Open
+                              </button>
+                              <button type="button" className="button button-secondary button-small" onClick={() => deleteReviewRun(r.id)}>
+                                Delete
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                   {reviewMeta?.evidenceFirst && reviewMeta.reviewRunId > 0 && (
                     <div className="muted-line" style={{ marginTop: "0.65rem", fontSize: "0.88rem", lineHeight: 1.5 }}>
                       <div><strong>Review run</strong> #{reviewMeta.reviewRunId}</div>
@@ -1801,6 +1887,23 @@ onClick={() => setSelectedTopicId(topic.id)}
                               ))}
                             </div>
                           )}
+                          {Array.isArray(reviewRunDetail.traces) && reviewRunDetail.traces.length > 0 && (
+                            <div style={{ marginTop: "0.5rem", fontSize: "0.82rem" }}>
+                              <strong>LLM traces</strong> ({reviewRunDetail.traces.length})
+                              <ul style={{ margin: "0.25rem 0 0 0", paddingLeft: "1.1rem" }}>
+                                {reviewRunDetail.traces.map((t) => (
+                                  <li key={t.id}>
+                                    {t.stage} · {t.model} · tokens {t.total_tokens ?? 0} · {t.latency_ms ?? 0} ms
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {typeof reviewRunDetail.cost?.estimated_cost_usd === "number" && (
+                            <div style={{ marginTop: "0.35rem", fontSize: "0.82rem" }}>
+                              <strong>Estimated cost (USD)</strong>: {Number(reviewRunDetail.cost.estimated_cost_usd).toFixed(6)}
+                            </div>
+                          )}
                           <pre
                             className="muted-line"
                             style={{
@@ -1818,8 +1921,8 @@ onClick={() => setSelectedTopicId(topic.id)}
                           </pre>
                         </>
                       ) : (
-                        <button type="button" className="button button-secondary" style={{ marginTop: "0.4rem" }} onClick={loadReviewRunEvidence}>
-                          View run detail
+                        <button type="button" className="button button-secondary" style={{ marginTop: "0.4rem" }} onClick={loadReviewRunEvidence} disabled={isLoadingReviewRunDetail}>
+                          {isLoadingReviewRunDetail ? "Loading…" : "View run detail"}
                         </button>
                       )}
                     </div>
