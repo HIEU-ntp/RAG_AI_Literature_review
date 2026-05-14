@@ -179,6 +179,7 @@ def extract_evidence_card(
         db,
         user_id=review_run.user_id,
         topic_id=review_run.topic_id,
+        review_run_id=review_run.id,
         stage="review_extract",
         model=usage.get("model", settings.openai_review_model),
         input_data={
