@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..models import ReadingListItem, ResearchTopic, ReviewEvidence, ReviewRun, ReviewSectionDraft
 from ..settings import settings
+from .review_costing import aggregate_review_run_cost
 from .review_extraction import extract_evidence_card
 from .review_planning import build_review_plan
 from .review_synthesis import synthesize_section
@@ -173,9 +174,9 @@ def build_evidence_first_review(
         review_run.evidence_summary_json = safe_json_dumps(evidence_summary)
         review_run.metrics_json = safe_json_dumps(metrics)
         review_run.warnings_json = safe_json_dumps(combined_warnings)
-        review_run.cost_json = safe_json_dumps(
-            {"phase": "section_pipeline_v2", "note": "Per-stage token usage stored in LLMTrace rows."}
-        )
+        db.flush()
+        cost_summary = aggregate_review_run_cost(db, review_run_id=review_run.id)
+        review_run.cost_json = safe_json_dumps(cost_summary)
         review_run.finished_at = datetime.utcnow()
         review_run.latency_ms = int(
             (review_run.finished_at - review_run.created_at).total_seconds() * 1000
