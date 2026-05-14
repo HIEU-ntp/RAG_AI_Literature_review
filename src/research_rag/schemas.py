@@ -209,6 +209,60 @@ class LiteratureReviewResponse(BaseModel):
     cached: bool = False
 
 
+class ReviewRetrievalConfig(BaseModel):
+    chunk_k_per_paper: int = 3
+    use_fulltext: bool = True
+    use_abstract_fallback: bool = True
+
+
+class LiteratureReviewV2Request(BaseModel):
+    topic_id: int
+    mode: str = "evidence_first"
+    max_papers: int | None = None
+    save_to_topic: bool = True
+    retrieval: ReviewRetrievalConfig = Field(default_factory=ReviewRetrievalConfig)
+
+
+class ReviewEvidenceResponse(BaseModel):
+    id: int
+    paper_id: int | None = None
+    reading_list_item_id: int | None = None
+    title: str
+    year: str = ""
+    confidence: float = 0.0
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class LiteratureReviewV2Response(BaseModel):
+    review_run_id: int
+    topic_id: int
+    topic_title: str
+    paper_count: int
+    evidence_count: int
+    mode: str
+    status: str
+    review: str
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    cached_evidence_count: int = 0
+
+
+class ReviewRunDetailResponse(BaseModel):
+    id: int
+    topic_id: int
+    topic_title: str
+    mode: str
+    model: str
+    status: str
+    paper_count: int
+    evidence_count: int
+    final_review: str
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    evidence: list[ReviewEvidenceResponse] = Field(default_factory=list)
+
+
 class AdminUserResponse(BaseModel):
     id: int
     email: EmailStr
