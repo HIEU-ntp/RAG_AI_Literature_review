@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_chat_model: str = "gpt-4o-mini"
     openai_embedding_model: str = "text-embedding-3-small"
+    openai_review_model: str = "gpt-4o-mini"
+    openai_review_temperature: float = 0.2
 
     semantic_scholar_api_key: str = ""
     semantic_scholar_url: str = "https://api.semanticscholar.org/graph/v1"
