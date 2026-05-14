@@ -22,6 +22,8 @@ from .models import (
     QueryVariantTrace,
     ReadingListItem,
     ResearchTopic,
+    ReviewEvidence,
+    ReviewRun,
     SearchLog,
     SearchResultLog,
     SearchRun,
@@ -41,6 +43,8 @@ from .schemas import (
     KeywordExtractResponse,
     LiteratureReviewRequest,
     LiteratureReviewResponse,
+    LiteratureReviewV2Request,
+    LiteratureReviewV2Response,
     LLMTraceResponse,
     LoginRequest,
     MeResponse,
@@ -53,6 +57,8 @@ from .schemas import (
     QueryVariantTraceResponse,
     ReadingItemResponse,
     RegisterRequest,
+    ReviewEvidenceResponse,
+    ReviewRunDetailResponse,
     SaveReadingRequest,
     ScoreBreakdown,
     SearchRequest,
@@ -67,6 +73,7 @@ from .schemas import (
 )
 from .services.citations import to_apa, to_bibtex
 from .services.literature_review import build_saved_paper_review
+from .services.literature_review_v2 import build_evidence_first_review
 from .services.live_retrieval import live_rag_search
 from .services.multi_query_retrieval import planned_multi_query_search, hybrid_planned_search
 from .services.paper_context import extract_pdf_text_from_upload, validate_pdf_file
@@ -174,6 +181,14 @@ def _delete_search_run_children(db: Session, search_run_ids: list[int]) -> None:
     db.query(LLMTrace).filter(LLMTrace.search_run_id.in_(search_run_ids)).delete(
         synchronize_session=False
     )
+
+
+def _delete_review_run_children(db: Session, review_run_ids: list[int]) -> None:
+    if not review_run_ids:
+        return
+    db.query(ReviewEvidence).filter(
+        ReviewEvidence.review_run_id.in_(review_run_ids)
+    ).delete(synchronize_session=False)
 
 
 @app.on_event("startup")
@@ -391,6 +406,16 @@ def admin_delete_user(
             Annotation.reading_list_item_id.in_(reading_item_ids)
         ).delete(synchronize_session=False)
 
+    review_run_ids = [
+        row[0]
+        for row in db.query(ReviewRun.id).filter(ReviewRun.user_id == user.id).all()
+    ]
+    _delete_review_run_children(db, review_run_ids)
+    if review_run_ids:
+        db.query(ReviewRun).filter(ReviewRun.id.in_(review_run_ids)).delete(
+            synchronize_session=False
+        )
+
     topic_ids = [
         tid for (tid,) in db.query(ResearchTopic.id).filter(ResearchTopic.user_id == user.id).all()
     ]
@@ -557,6 +582,31 @@ def cleanup_old_data(
     db.execute(
         text(
             """
+            DELETE FROM review_evidence
+            WHERE review_run_id IN (
+                SELECT id FROM review_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+
+    db.execute(
+        text(
+            """
+            DELETE FROM review_runs
+            WHERE user_id != :uid
+               OR topic_id IN (
+                    SELECT id FROM research_topics WHERE user_id != :uid
+               )
+            """
+        ),
+        params,
+    )
+
+    db.execute(
+        text(
+            """
             DELETE FROM annotations
             WHERE reading_list_item_id IN (
                 SELECT id FROM reading_list_items WHERE user_id != :uid
@@ -708,6 +758,16 @@ def delete_topic(
         db.query(Annotation).filter(
             Annotation.reading_list_item_id.in_(reading_item_ids)
         ).delete(synchronize_session=False)
+
+    review_run_ids = [
+        row[0]
+        for row in db.query(ReviewRun.id).filter(ReviewRun.topic_id == topic_id).all()
+    ]
+    _delete_review_run_children(db, review_run_ids)
+    if review_run_ids:
+        db.query(ReviewRun).filter(ReviewRun.id.in_(review_run_ids)).delete(
+            synchronize_session=False
+        )
 
     search_run_ids = [
         row[0]
@@ -1716,6 +1776,112 @@ def literature_review(
         paper_count=result["paper_count"],
         review=result["review"],
         cached=result.get("cached", False),
+    )
+
+
+@app.post("/literature-review-v2", response_model=LiteratureReviewV2Response)
+def literature_review_v2(
+    payload: LiteratureReviewV2Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> LiteratureReviewV2Response:
+    topic = (
+        db.query(ResearchTopic)
+        .filter(
+            ResearchTopic.id == payload.topic_id,
+            ResearchTopic.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+
+    if payload.mode != "evidence_first":
+        raise HTTPException(
+            status_code=400,
+            detail="Phase 1 only supports mode='evidence_first'",
+        )
+
+    try:
+        result = build_evidence_first_review(
+            db,
+            topic_id=payload.topic_id,
+            user_id=current_user.id,
+            mode=payload.mode,
+            max_papers=payload.max_papers,
+            chunk_k_per_paper=payload.retrieval.chunk_k_per_paper,
+            use_fulltext=payload.retrieval.use_fulltext,
+            use_abstract_fallback=payload.retrieval.use_abstract_fallback,
+            save_to_topic=payload.save_to_topic,
+        )
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Literature review v2 failed: {str(exc)[:500]}",
+        )
+
+    return LiteratureReviewV2Response(**result)
+
+
+@app.get("/review-runs/{review_run_id}", response_model=ReviewRunDetailResponse)
+def get_review_run(
+    review_run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewRunDetailResponse:
+    run = (
+        db.query(ReviewRun)
+        .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
+        .first()
+    )
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    topic = run.topic
+
+    evidence_responses = []
+    for ev in sorted(run.evidence_items, key=lambda item: item.id):
+        ev_data = safe_json_loads(ev.evidence_json, {})
+        if not isinstance(ev_data, dict):
+            ev_data = {}
+        w = safe_json_loads(ev.warnings_json, [])
+        if not isinstance(w, list):
+            w = []
+        evidence_responses.append(
+            ReviewEvidenceResponse(
+                id=ev.id,
+                paper_id=ev.paper_id,
+                reading_list_item_id=ev.reading_list_item_id,
+                title=ev.title,
+                year=ev.year,
+                confidence=ev.confidence,
+                evidence=ev_data,
+                warnings=[str(x) for x in w],
+            )
+        )
+
+    m = safe_json_loads(run.metrics_json, {})
+    if not isinstance(m, dict):
+        m = {}
+    rw = safe_json_loads(run.warnings_json, [])
+    if not isinstance(rw, list):
+        rw = []
+
+    return ReviewRunDetailResponse(
+        id=run.id,
+        topic_id=run.topic_id,
+        topic_title=topic.title if topic else "",
+        mode=run.mode,
+        model=run.model,
+        status=run.status,
+        paper_count=run.paper_count,
+        evidence_count=run.evidence_count,
+        final_review=run.final_review,
+        metrics=m,
+        warnings=[str(x) for x in rw],
+        evidence=evidence_responses,
     )
 
 
