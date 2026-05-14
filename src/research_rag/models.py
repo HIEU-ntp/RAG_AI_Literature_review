@@ -23,6 +23,7 @@ class User(Base):
     paper_contexts: Mapped[list["PaperContext"]] = relationship(back_populates="user")
     query_plan_logs: Mapped[list["QueryPlanLog"]] = relationship(back_populates="user")
     search_runs: Mapped[list["SearchRun"]] = relationship(back_populates="user")
+    review_runs: Mapped[list["ReviewRun"]] = relationship(back_populates="user")
 
 
 class ResearchTopic(Base):
@@ -39,6 +40,7 @@ class ResearchTopic(Base):
     searches: Mapped[list["SearchLog"]] = relationship(back_populates="topic")
     reading_items: Mapped[list["ReadingListItem"]] = relationship(back_populates="topic")
     search_runs: Mapped[list["SearchRun"]] = relationship(back_populates="topic")
+    review_runs: Mapped[list["ReviewRun"]] = relationship(back_populates="topic")
 
 
 class SearchLog(Base):
@@ -299,3 +301,76 @@ class LLMTrace(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
     search_run: Mapped[SearchRun | None] = relationship(back_populates="llm_traces")
+
+
+class ReviewRun(Base):
+    __tablename__ = "review_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+
+    mode: Mapped[str] = mapped_column(String(64), default="evidence_first", index=True)
+    model: Mapped[str] = mapped_column(String(128), default="gpt-4o-mini")
+
+    status: Mapped[str] = mapped_column(String(32), default="running", index=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+    paper_count: Mapped[int] = mapped_column(Integer, default=0)
+    evidence_count: Mapped[int] = mapped_column(Integer, default=0)
+
+    request_json: Mapped[str] = mapped_column(Text, default="{}")
+    evidence_summary_json: Mapped[str] = mapped_column(Text, default="[]")
+    warnings_json: Mapped[str] = mapped_column(Text, default="[]")
+    metrics_json: Mapped[str] = mapped_column(Text, default="{}")
+    cost_json: Mapped[str] = mapped_column(Text, default="{}")
+
+    final_review: Mapped[str] = mapped_column(Text, default="")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+
+    user: Mapped["User"] = relationship(back_populates="review_runs")
+    topic: Mapped["ResearchTopic"] = relationship(back_populates="review_runs")
+
+    evidence_items: Mapped[list["ReviewEvidence"]] = relationship(
+        back_populates="review_run",
+        cascade="all, delete-orphan",
+    )
+
+
+class ReviewEvidence(Base):
+    __tablename__ = "review_evidence"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+
+    reading_list_item_id: Mapped[int | None] = mapped_column(
+        ForeignKey("reading_list_items.id"), nullable=True, index=True
+    )
+    paper_id: Mapped[int | None] = mapped_column(ForeignKey("papers.id"), nullable=True, index=True)
+
+    prompt_version: Mapped[str] = mapped_column(String(64), default="evidence_card_v1")
+    source_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+
+    title: Mapped[str] = mapped_column(Text, default="")
+    year: Mapped[str] = mapped_column(String(32), default="")
+    authors: Mapped[str] = mapped_column(Text, default="")
+    venue: Mapped[str] = mapped_column(String(255), default="")
+
+    evidence_json: Mapped[str] = mapped_column(Text, default="{}")
+    source_chunks_json: Mapped[str] = mapped_column(Text, default="[]")
+    warnings_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    confidence: Mapped[float] = mapped_column(Float, default=0.0)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+    review_run: Mapped["ReviewRun"] = relationship(back_populates="evidence_items")
+    reading_list_item: Mapped["ReadingListItem | None"] = relationship()
+    paper: Mapped["Paper | None"] = relationship()

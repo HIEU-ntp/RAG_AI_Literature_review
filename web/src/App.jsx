@@ -456,6 +456,45 @@ export default function App() {
     }
   }
 
+  async function generateLiteratureReviewV2() {
+    if (!selectedTopicId) return;
+    setReviewLoading(true);
+    setIsLoading(true);
+    setLoadingMessage("Generating evidence-first literature review...");
+    setError("");
+    try {
+      const data = await api("/literature-review-v2", "POST", token, {
+        topic_id: selectedTopicId,
+        mode: "evidence_first",
+        save_to_topic: true,
+        retrieval: {
+          chunk_k_per_paper: 3,
+          use_fulltext: true,
+          use_abstract_fallback: true,
+        },
+      });
+      setReviewText(data.review || "");
+      setReviewMeta({
+        paperCount: data.paper_count || 0,
+        cached: false,
+        topicTitle: data.topic_title || selectedTopic?.title || "",
+        evidenceFirst: true,
+        evidenceCount: data.evidence_count,
+        reviewRunId: data.review_run_id,
+        warnings: data.warnings || [],
+        status: data.status,
+        cachedEvidenceCount: data.cached_evidence_count,
+      });
+      await refreshTopics();
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setReviewLoading(false);
+      setIsLoading(false);
+      setLoadingMessage("");
+    }
+  }
+
   async function refreshUsers() {
     try {
       const data = await api("/admin/users", "GET", token);
@@ -1684,12 +1723,22 @@ onClick={() => setSelectedTopicId(topic.id)}
                     <button className="button button-primary" onClick={generateLiteratureReview} disabled={reviewLoading}>
                       {reviewLoading ? "Generating..." : "Generate review"}
                     </button>
+                    <button className="button button-primary" onClick={generateLiteratureReviewV2} disabled={reviewLoading}>
+                      {reviewLoading ? "Generating..." : "Evidence-first review"}
+                    </button>
                     <button className="button button-secondary" onClick={() => { setEditedReview(selectedTopic?.review || reviewText || ""); setIsEditingReview(true); }}>
                       {selectedTopic?.review || reviewText ? "Edit Review" : "Write Manual"}
                     </button>
                     <button className="button button-secondary" onClick={() => exportCitations("bibtex")}>Export BibTeX</button>
                     <button className="button button-secondary" onClick={() => exportCitations("apa")}>Export APA</button>
                   </div>
+                  {reviewMeta?.warnings?.length > 0 && (
+                    <ul className="muted-line" style={{ marginTop: "0.5rem", fontSize: "0.85rem" }}>
+                      {reviewMeta.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
                   {isEditingReview ? (
                     <div>
                       <textarea

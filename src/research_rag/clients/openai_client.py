@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from openai import OpenAI
@@ -27,6 +28,120 @@ def parse_json_object(raw: str) -> dict:
             out = json.loads(raw[start : end + 1])
             return out if isinstance(out, dict) else {}
         raise
+
+
+def chat_json(
+    *,
+    system_prompt: str,
+    user_text: str,
+    model: str | None = None,
+    temperature: float | None = None,
+) -> tuple[dict, dict]:
+    selected_model = model or settings.openai_review_model
+
+    if not settings.openai_api_key:
+        return {}, {
+            "model": selected_model,
+            "error": "OPENAI_API_KEY missing",
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "latency_ms": 0,
+        }
+
+    try:
+        client = get_openai_client()
+        start = time.time()
+
+        resp = client.chat.completions.create(
+            model=selected_model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_text},
+            ],
+            temperature=settings.openai_review_temperature if temperature is None else temperature,
+            response_format={"type": "json_object"},
+        )
+
+        latency_ms = int((time.time() - start) * 1000)
+        content = (resp.choices[0].message.content or "").strip()
+        try:
+            parsed = parse_json_object(content)
+        except (json.JSONDecodeError, ValueError):
+            parsed = {}
+
+        usage = {
+            "model": selected_model,
+            "latency_ms": latency_ms,
+            "prompt_tokens": getattr(resp.usage, "prompt_tokens", 0) if resp.usage else 0,
+            "completion_tokens": getattr(resp.usage, "completion_tokens", 0) if resp.usage else 0,
+            "total_tokens": getattr(resp.usage, "total_tokens", 0) if resp.usage else 0,
+            "raw_content": content[:4000],
+        }
+        return parsed, usage
+    except Exception as exc:
+        return {}, {
+            "model": selected_model,
+            "error": str(exc)[:2000],
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "latency_ms": 0,
+        }
+
+
+def chat_text(
+    *,
+    system_prompt: str,
+    user_text: str,
+    model: str | None = None,
+    temperature: float | None = None,
+) -> tuple[str, dict]:
+    selected_model = model or settings.openai_review_model
+
+    if not settings.openai_api_key:
+        return "", {
+            "model": selected_model,
+            "error": "OPENAI_API_KEY missing",
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "latency_ms": 0,
+        }
+
+    try:
+        client = get_openai_client()
+        start = time.time()
+
+        resp = client.chat.completions.create(
+            model=selected_model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_text},
+            ],
+            temperature=settings.openai_review_temperature if temperature is None else temperature,
+        )
+
+        latency_ms = int((time.time() - start) * 1000)
+        content = (resp.choices[0].message.content or "").strip()
+
+        usage = {
+            "model": selected_model,
+            "latency_ms": latency_ms,
+            "prompt_tokens": getattr(resp.usage, "prompt_tokens", 0) if resp.usage else 0,
+            "completion_tokens": getattr(resp.usage, "completion_tokens", 0) if resp.usage else 0,
+            "total_tokens": getattr(resp.usage, "total_tokens", 0) if resp.usage else 0,
+        }
+        return content, usage
+    except Exception as exc:
+        return "", {
+            "model": selected_model,
+            "error": str(exc)[:2000],
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "latency_ms": 0,
+        }
 
 
 def embed_text(text: str) -> list[float]:
