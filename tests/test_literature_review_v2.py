@@ -125,6 +125,54 @@ def fake_chat_text(*args, **kwargs):
     )
 
 
+def fake_plan_chat_json(*args, **kwargs):
+    return (
+        {
+            "sections": [
+                {
+                    "title": "Background and Motivation",
+                    "purpose": "Explain the topic background.",
+                    "questions": ["What problem is addressed?"],
+                    "evidence_ids": [],
+                },
+                {
+                    "title": "Limitations and Research Gaps",
+                    "purpose": "Identify limitations.",
+                    "questions": ["What gaps remain?"],
+                    "evidence_ids": [],
+                },
+            ],
+            "warnings": [],
+            "must_not_claim": ["Do not claim superiority without direct evidence."],
+        },
+        {
+            "model": "gpt-4o-mini",
+            "prompt_tokens": 10,
+            "completion_tokens": 10,
+            "total_tokens": 20,
+            "latency_ms": 1,
+        },
+    )
+
+
+def fake_verify_chat_json(*args, **kwargs):
+    return (
+        {
+            "overall_status": "SUPPORTED",
+            "supported_paragraph_ratio": 1.0,
+            "issues": [],
+            "warnings": [],
+        },
+        {
+            "model": "gpt-4o-mini",
+            "prompt_tokens": 10,
+            "completion_tokens": 10,
+            "total_tokens": 20,
+            "latency_ms": 1,
+        },
+    )
+
+
 def _apply_llm_mocks(monkeypatch):
     monkeypatch.setattr(
         "research_rag.services.review_retrieval.retrieve_paper_chunks_for_review",
@@ -135,8 +183,16 @@ def _apply_llm_mocks(monkeypatch):
         fake_chat_json,
     )
     monkeypatch.setattr(
-        "research_rag.services.literature_review_v2.chat_text",
+        "research_rag.services.review_planning.chat_json",
+        fake_plan_chat_json,
+    )
+    monkeypatch.setattr(
+        "research_rag.services.review_synthesis.chat_text",
         fake_chat_text,
+    )
+    monkeypatch.setattr(
+        "research_rag.services.review_verification.chat_json",
+        fake_verify_chat_json,
     )
 
 
@@ -173,6 +229,8 @@ def test_literature_review_v2_returns_review_run_id(client, monkeypatch):
         assert data["status"] == "completed"
         assert data["paper_count"] == 1
         assert data["evidence_count"] == 1
+        assert data["section_count"] >= 1
+        assert len(data.get("sections", [])) >= 1
         assert "review" in data
     finally:
         app.dependency_overrides.clear()
@@ -182,7 +240,7 @@ def test_literature_review_v2_returns_review_run_id(client, monkeypatch):
 def test_literature_review_v2_persists_review_run_and_evidence(client, monkeypatch):
     from research_rag.api import app
     from research_rag.deps import get_current_user
-    from research_rag.models import ReviewEvidence, ReviewRun
+    from research_rag.models import ReviewEvidence, ReviewRun, ReviewSectionDraft
 
     _apply_llm_mocks(monkeypatch)
 
@@ -209,6 +267,7 @@ def test_literature_review_v2_persists_review_run_and_evidence(client, monkeypat
         db.expire_all()
         assert db.query(ReviewRun).count() == 1
         assert db.query(ReviewEvidence).count() == 1
+        assert db.query(ReviewSectionDraft).count() >= 1
 
         run = db.query(ReviewRun).first()
         assert run.status == "completed"
@@ -247,6 +306,7 @@ def test_get_review_run_detail_returns_evidence(client, monkeypatch):
         data = detail.json()
         assert data["id"] == review_run_id
         assert len(data["evidence"]) == 1
+        assert len(data.get("sections", [])) >= 1
         assert data["final_review"]
     finally:
         app.dependency_overrides.clear()
@@ -278,6 +338,8 @@ def test_literature_review_v2_handles_no_saved_papers(client):
         data = response.json()
         assert data["status"] == "empty"
         assert data["paper_count"] == 0
+        assert data.get("section_count", 0) == 0
+        assert data.get("sections") == []
     finally:
         app.dependency_overrides.clear()
         db.close()
@@ -286,7 +348,7 @@ def test_literature_review_v2_handles_no_saved_papers(client):
 def test_delete_topic_removes_review_runs_and_evidence(client, monkeypatch):
     from research_rag.api import app
     from research_rag.deps import get_current_user
-    from research_rag.models import ReviewEvidence, ReviewRun
+    from research_rag.models import ReviewEvidence, ReviewRun, ReviewSectionDraft
 
     _apply_llm_mocks(monkeypatch)
 
@@ -306,6 +368,7 @@ def test_delete_topic_removes_review_runs_and_evidence(client, monkeypatch):
             db.expire_all()
             assert db.query(ReviewRun).count() == 1
             assert db.query(ReviewEvidence).count() == 1
+            assert db.query(ReviewSectionDraft).count() >= 1
 
             response = client.delete(f"/topics/{topic.id}")
         finally:
@@ -313,6 +376,7 @@ def test_delete_topic_removes_review_runs_and_evidence(client, monkeypatch):
 
         assert response.status_code == 200
         db.expire_all()
+        assert db.query(ReviewSectionDraft).count() == 0
         assert db.query(ReviewEvidence).count() == 0
         assert db.query(ReviewRun).count() == 0
     finally:
