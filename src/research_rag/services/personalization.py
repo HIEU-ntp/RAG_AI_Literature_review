@@ -253,30 +253,16 @@ def get_topic_profile(db: Session, topic_id: int, user_id: int = None) -> dict:
 
 
 def extract_keywords_from_text(text: str) -> dict[str, float]:
-    """Extract keywords from text using KeyBERT."""
+    """Extract keywords from text using LLM."""
     if not text or not text.strip():
         return {}
     
-    from ..clients.openai_client import _get_keybert_model
-    keybert = _get_keybert_model()
-    if not keybert:
-        return {}
-    
+    from ..clients.openai_client import extract_keywords as llm_extract
     try:
-        keywords = keybert.extract_keywords(
-            text,
-            keyphrase_ngram_range=(1, 2),
-            stop_words='english',
-            top_n=15,
-            use_mmr=True,
-            diversity=0.5
-        )
-        if keywords:
-            return {kw: float(score) for kw, score in keywords}
+        keywords = llm_extract(text, top_k=15)
+        return {kw: 1.0 for kw in keywords}
     except Exception:
-        pass
-    
-    return {}
+        return {}
 
 
 def personalize_ranked_results(ranked: list[dict], topic_profile: dict, base_weight: float = 0.40, emb_weight: float = 0.15, kw_weight: float = 0.10, ai_kw_weight: float = 0.35, ai_extracted_keywords: list[str] = None) -> list[dict]:

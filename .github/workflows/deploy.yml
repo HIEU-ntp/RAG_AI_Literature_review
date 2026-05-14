@@ -91,6 +91,7 @@ jobs:
             --platform=managed \
             --allow-unauthenticated \
             --set-env-vars=OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }} \
+            --set-env-vars="CORS_ORIGINS=https://a20-app-121.online" \
             --memory=2Gi \
             --cpu=2 \
             --timeout=3600 \

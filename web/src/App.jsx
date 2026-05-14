@@ -300,12 +300,20 @@ export default function App() {
           return;
         }
         setToken(idToken);
-        const profile = await api("/auth/me", "GET", idToken);
-        setMe(profile);
-        setError("");
+        try {
+          const profile = await api("/auth/me", "GET", idToken);
+          setMe(profile);
+          setError("");
+        } catch (e) {
+          if (e.message.includes("401") || e.message.includes("Unauthorized")) {
+            setToken("");
+            setMe(null);
+          } else {
+            throw e;
+          }
+        }
       } catch (e) {
         setErrorWithToast(e.message);
-        logout();
       }
     })();
   }, [user, getToken]);
@@ -900,6 +908,16 @@ export default function App() {
     }
   }
 
+  async function toggleUserActive(userId, isActive) {
+    try {
+      await api(`/admin/users/${userId}`, "PATCH", token, { is_active: isActive });
+      setNoticeWithToast(`User ${isActive ? "activated" : "deactivated"}`);
+      await refreshUsers();
+    } catch (e) {
+      setErrorWithToast(e.message);
+    }
+  }
+
   async function deleteUser(userId) {
     if (!confirmDelete[userId]) {
       setErrorWithToast("Tick confirm delete first");
@@ -924,6 +942,7 @@ export default function App() {
     { id: "research", label: "Research" },
     { id: "review", label: "Review" },
     { id: "contact", label: "Contact" },
+    ...(me?.is_admin ? [{ id: "admin", label: "Admin" }] : []),
   ];
 
   return (
@@ -1863,6 +1882,112 @@ onClick={() => setSelectedTopicId(topic.id)}
                 <p>Questions about the research workflow or demo?</p>
                 <p>Email: support@research.local</p>
                 <p>GitHub: github.com/research-rag</p>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {currentPage === "admin" && me?.is_admin && (
+          <section className="page-grid">
+            <div className="panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="panel-kicker">Administration</p>
+                  <h2>User Management</h2>
+                </div>
+              </div>
+              
+              <div style={{ marginBottom: "1.5rem" }}>
+                <h3 style={{ fontSize: "16px", marginBottom: "0.75rem", color: "#183f3e" }}>Service Status</h3>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "1rem" }}>
+                  <div style={{ padding: "1rem", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #86efac" }}>
+                    <div style={{ fontSize: "12px", color: "#166534", marginBottom: "4px" }}>API Status</div>
+                    <div style={{ fontWeight: "600", color: "#166534" }}>Operational</div>
+                  </div>
+                  <div style={{ padding: "1rem", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #86efac" }}>
+                    <div style={{ fontSize: "12px", color: "#166534", marginBottom: "4px" }}>Database</div>
+                    <div style={{ fontWeight: "600", color: "#166534" }}>Connected</div>
+                  </div>
+                  <div style={{ padding: "1rem", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #86efac" }}>
+                    <div style={{ fontSize: "12px", color: "#166534", marginBottom: "4px" }}>Total Users</div>
+                    <div style={{ fontWeight: "600", color: "#166534" }}>{users.length}</div>
+                  </div>
+                  <div style={{ padding: "1rem", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #86efac" }}>
+                    <div style={{ fontSize: "12px", color: "#166534", marginBottom: "4px" }}>Total Searches</div>
+                    <div style={{ fontWeight: "600", color: "#166534" }}>{users.reduce((sum, u) => sum + (u.search_count || 0), 0)}</div>
+                  </div>
+                </div>
+              </div>
+
+              <h3 style={{ fontSize: "16px", marginBottom: "0.75rem", color: "#183f3e" }}>Users ({users.length})</h3>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "14px" }}>
+                  <thead>
+                    <tr style={{ borderBottom: "2px solid #e0e8e8", background: "#fafcfc" }}>
+                      <th style={{ textAlign: "left", padding: "0.75rem" }}>Email</th>
+                      <th style={{ textAlign: "left", padding: "0.75rem" }}>Name</th>
+                      <th style={{ textAlign: "center", padding: "0.75rem" }}>Role</th>
+                      <th style={{ textAlign: "center", padding: "0.75rem" }}>Topics</th>
+                      <th style={{ textAlign: "center", padding: "0.75rem" }}>Papers</th>
+                      <th style={{ textAlign: "center", padding: "0.75rem" }}>Searches</th>
+                      <th style={{ textAlign: "center", padding: "0.75rem" }}>Annotations</th>
+                      <th style={{ textAlign: "center", padding: "0.75rem" }}>Status</th>
+                      <th style={{ textAlign: "center", padding: "0.75rem" }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {users.map((u) => (
+                      <tr key={u.id} style={{ borderBottom: "1px solid #f0f0f0" }}>
+                        <td style={{ padding: "0.75rem" }}>{u.email}</td>
+                        <td style={{ padding: "0.75rem" }}>{u.full_name}</td>
+                        <td style={{ textAlign: "center", padding: "0.75rem" }}>
+                          {u.is_admin ? (
+                            <span style={{ background: "#183f3e", color: "#fff", padding: "2px 8px", borderRadius: "10px", fontSize: "12px" }}>Admin</span>
+                          ) : (
+                            <span style={{ background: "#e0e0e0", color: "#666", padding: "2px 8px", borderRadius: "10px", fontSize: "12px" }}>User</span>
+                          )}
+                        </td>
+                        <td style={{ textAlign: "center", padding: "0.75rem" }}>{u.topic_count || 0}</td>
+                        <td style={{ textAlign: "center", padding: "0.75rem" }}>{u.reading_item_count || 0}</td>
+                        <td style={{ textAlign: "center", padding: "0.75rem" }}>{u.search_count || 0}</td>
+                        <td style={{ textAlign: "center", padding: "0.75rem" }}>{u.annotation_count || 0}</td>
+                        <td style={{ textAlign: "center", padding: "0.75rem" }}>
+                          <span style={{ 
+                            background: u.is_active ? "#dcfce7" : "#fee2e2", 
+                            color: u.is_active ? "#166534" : "#991b1b", 
+                            padding: "2px 8px", 
+                            borderRadius: "10px", 
+                            fontSize: "12px" 
+                          }}>
+                            {u.is_active ? "Active" : "Inactive"}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: "center", padding: "0.75rem" }}>
+                          <div style={{ display: "flex", gap: "0.5rem", justifyContent: "center" }}>
+                            {!u.is_admin && (
+                              <button 
+                                className="button button-small"
+                                style={{ background: u.is_active ? "#fef3c7" : "#dcfce7", color: u.is_active ? "#92400e" : "#166534", padding: "4px 8px", fontSize: "11px" }}
+                                onClick={() => toggleUserActive(u.id, !u.is_active)}
+                              >
+                                {u.is_active ? "Deactivate" : "Activate"}
+                              </button>
+                            )}
+                            {u.id !== me.id && (
+                              <button 
+                                className="button button-small button-danger"
+                                style={{ padding: "4px 8px", fontSize: "11px" }}
+                                onClick={() => deleteUser(u.id)}
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           </section>

@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -90,9 +91,16 @@ from .clients.openai_client import summarize_relevance
 from .settings import settings
 
 app = FastAPI(title=settings.app_name)
+
+_allowed_origins = ["*"]
+_cors_env = os.environ.get("CORS_ORIGINS", "")
+if _cors_env:
+    _allowed_origins = [o.strip() for o in _cors_env.split(",") if o.strip()]
+    print(f"CORS enabled for origins: {_allowed_origins}")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -107,8 +115,6 @@ def _fix_user_profiles_table() -> None:
         return
     column_names = {column["name"] for column in inspector.get_columns("user_profiles")}
     print(f"Current user_profiles columns: {column_names}")
-    
-    is_postgres = engine.dialect.name == "postgresql"
     
     with engine.begin() as conn:
         try:
@@ -128,20 +134,10 @@ def _fix_user_profiles_table() -> None:
                 conn.execute(text("ALTER TABLE user_profiles ADD COLUMN updated_at TIMESTAMP"))
                 print("Added updated_at column")
             
-            if is_postgres:
-                conn.execute(text("ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS user_profiles_user_id_topic_id_key"))
-                conn.execute(text("ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS ix_user_profiles_user_id"))
-                conn.execute(text("ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS user_profiles_pkey"))
-                conn.execute(text("ALTER TABLE user_profiles ADD PRIMARY KEY (id)"))
-                conn.execute(text("ALTER TABLE user_profiles ADD UNIQUE (user_id, topic_id)"))
-                print("Added unique constraint")
-            
             conn.commit()
             print("user_profiles table fixed successfully")
         except Exception as e:
             print(f"user_profiles fix ERROR: {e}")
-            import traceback
-            traceback.print_exc()
 
 
 def _fix_trace_tables() -> None:
@@ -296,6 +292,8 @@ def admin_list_users(
     for user in users:
         topic_count = db.query(ResearchTopic).filter(ResearchTopic.user_id == user.id).count()
         reading_item_count = db.query(ReadingListItem).filter(ReadingListItem.user_id == user.id).count()
+        search_count = db.query(SearchRun).filter(SearchRun.user_id == user.id).count()
+        annotation_count = db.query(Annotation).filter(Annotation.item.has(user_id=user.id)).count()
         out.append(
             AdminUserResponse(
                 id=user.id,
@@ -306,6 +304,8 @@ def admin_list_users(
                 created_at=user.created_at,
                 topic_count=topic_count,
                 reading_item_count=reading_item_count,
+                search_count=search_count,
+                annotation_count=annotation_count,
             )
         )
     return out

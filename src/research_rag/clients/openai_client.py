@@ -66,43 +66,35 @@ def summarize_relevance(topic_description: str, paper_title: str, paper_abstract
     return (resp.choices[0].message.content or "").strip()
 
 
-_keybert_model = None
-
-
-def _get_keybert_model():
-    global _keybert_model
-    if _keybert_model is None:
-        try:
-            from keybert import KeyBERT
-            _keybert_model = KeyBERT(model='paraphrase-multilingual-MiniLM-L12-v2')
-        except Exception:
-            _keybert_model = False
-    return _keybert_model
-
-
 def extract_keywords(search_query: str, top_k: int = 10) -> list[str]:
     if not search_query or not search_query.strip():
         return []
     
-    keybert = _get_keybert_model()
-    if not keybert:
-        return search_query.lower().split()[:top_k]
-    
     try:
-        keywords = keybert.extract_keywords(
-            search_query,
-            keyphrase_ngram_range=(1, 2),
-            stop_words='english',
-            top_n=top_k * 2,
-            use_mmr=True,
-            diversity=0.5
+        response = _call_openai(
+            [
+                {"role": "system", "content": "You are a keyword extraction assistant. Extract the most important research keywords and phrases from the given text. Return ONLY a JSON array of strings, nothing else."},
+                {"role": "user", "content": f"Extract {top_k} important keywords/phrases from this research query:\n\n{search_query}\n\nReturn as JSON array like: [\"keyword1\", \"keyword2\", ...]"}
+            ],
+            model="gpt-4o-mini",
+            temperature=0.3,
         )
-        if keywords:
-            return [kw[0] for kw in keywords if kw[0]][:top_k]
+        
+        import json
+        import re
+        
+        json_match = re.search(r'\[.*\]', response, re.DOTALL)
+        if json_match:
+            keywords = json.loads(json_match.group())
+            if isinstance(keywords, list):
+                return [str(k).strip() for k in keywords if k][:top_k]
+        
+        fallback = [w.strip() for w in search_query.split() if len(w.strip()) > 2][:top_k]
+        return fallback
+        
     except Exception:
-        pass
-    
-    return search_query.lower().split()[:top_k]
+        fallback = [w.strip() for w in search_query.split() if len(w.strip()) > 2][:top_k]
+        return fallback
 
 
 def generate_literature_review(topic_title: str, topic_description: str, papers: list[dict]) -> str:

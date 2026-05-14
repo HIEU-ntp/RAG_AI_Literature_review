@@ -41,9 +41,10 @@ steps:
         SEMANTIC_SCHOLAR_API_KEY=${_SEMANTIC_SCHOLAR_API_KEY},
         APP_SECRET=${_APP_SECRET},
         LOG_LEVEL=INFO,
-        DATABASE_URL=sqlite:///./research_rag.db,
+        DATABASE_URL=${_DATABASE_URL},
         QDRANT_URL=${_QDRANT_URL},
-        QDRANT_API_KEY=${_QDRANT_API_KEY}
+        QDRANT_API_KEY=${_QDRANT_API_KEY},
+        GOOGLE_APPLICATION_CREDENTIALS=/app/firebase-sa-key.json
 
 images:
   - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/cloud-run-repo/research-rag-api:latest'
