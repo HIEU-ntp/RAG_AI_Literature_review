@@ -474,6 +474,7 @@ export default function App() {
         topic_id: selectedTopicId,
         mode: "evidence_first",
         max_papers: null,
+        max_sections: 5,
         save_to_topic: true,
         retrieval: {
           chunk_k_per_paper: 3,
@@ -489,6 +490,7 @@ export default function App() {
         topicTitle: data.topic_title || selectedTopic?.title || "",
         evidenceFirst: true,
         evidenceCount: data.evidence_count,
+        sectionCount: data.section_count,
         reviewRunId: data.review_run_id,
         warnings: data.warnings || [],
         status: data.status,
@@ -1757,6 +1759,17 @@ onClick={() => setSelectedTopicId(topic.id)}
                     <div className="muted-line" style={{ marginTop: "0.65rem", fontSize: "0.88rem", lineHeight: 1.5 }}>
                       <div><strong>Review run</strong> #{reviewMeta.reviewRunId}</div>
                       <div><strong>Papers</strong>: {reviewMeta.paperCount} · <strong>Evidence cards</strong>: {reviewMeta.evidenceCount}</div>
+                      <div><strong>Sections</strong>: {reviewMeta.sectionCount ?? "—"}</div>
+                      <div><strong>Avg paragraph support ratio</strong>:{" "}
+                        {typeof reviewMeta.metrics?.average_supported_paragraph_ratio === "number"
+                          ? reviewMeta.metrics.average_supported_paragraph_ratio.toFixed(3)
+                          : "—"}
+                      </div>
+                      <div><strong>Unsupported issues (count)</strong>:{" "}
+                        {typeof reviewMeta.metrics?.unsupported_issue_count === "number"
+                          ? reviewMeta.metrics.unsupported_issue_count
+                          : "—"}
+                      </div>
                       <div><strong>Avg evidence confidence</strong>:{" "}
                         {typeof reviewMeta.metrics?.average_evidence_confidence === "number"
                           ? reviewMeta.metrics.average_evidence_confidence.toFixed(3)
@@ -1771,8 +1784,23 @@ onClick={() => setSelectedTopicId(topic.id)}
                       {reviewRunDetail ? (
                         <>
                           <button type="button" className="button button-secondary" style={{ marginTop: "0.4rem" }} onClick={() => setReviewRunDetail(null)}>
-                            Hide evidence
+                            Hide detail
                           </button>
+                          {Array.isArray(reviewRunDetail.sections) && reviewRunDetail.sections.length > 0 && (
+                            <div style={{ marginTop: "0.5rem", fontSize: "0.82rem" }}>
+                              {reviewRunDetail.sections.map((s) => (
+                                <div key={s.id} style={{ marginBottom: "0.45rem", paddingBottom: "0.35rem", borderBottom: "1px solid #e8eeee" }}>
+                                  <strong>{s.title}</strong> · {s.status}
+                                  {s.verification && typeof s.verification.supported_paragraph_ratio === "number" && (
+                                    <span> · support ratio {Number(s.verification.supported_paragraph_ratio).toFixed(2)}</span>
+                                  )}
+                                  {Array.isArray(s.warnings) && s.warnings.length > 0 && (
+                                    <div className="muted-line" style={{ marginTop: "0.2rem" }}>{s.warnings.join("; ")}</div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
                           <pre
                             className="muted-line"
                             style={{
@@ -1791,7 +1819,7 @@ onClick={() => setSelectedTopicId(topic.id)}
                         </>
                       ) : (
                         <button type="button" className="button button-secondary" style={{ marginTop: "0.4rem" }} onClick={loadReviewRunEvidence}>
-                          View Evidence
+                          View run detail
                         </button>
                       )}
                     </div>
