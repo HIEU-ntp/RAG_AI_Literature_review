@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from .auth import create_access_token, hash_password, verify_password
 from .db import Base, get_db, init_engine, get_engine
@@ -92,8 +92,8 @@ from .services.search_tracing import (
     log_llm_trace,
     log_search_results,
     log_variant_trace,
-    safe_json_loads,
 )
+from .services.review_utils import safe_json_loads
 from .clients.openai_client import summarize_relevance
 from .settings import settings
 
@@ -1833,6 +1833,7 @@ def get_review_run(
 ) -> ReviewRunDetailResponse:
     run = (
         db.query(ReviewRun)
+        .options(joinedload(ReviewRun.evidence_items))
         .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
         .first()
     )

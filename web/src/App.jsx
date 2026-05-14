@@ -171,6 +171,7 @@ export default function App() {
   const [reviewText, setReviewText] = useState("");
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewMeta, setReviewMeta] = useState(null);
+  const [reviewRunDetail, setReviewRunDetail] = useState(null);
   const [annotationsDraft, setAnnotationsDraft] = useState({});
   const [excludedKeywordsByTopic, setExcludedKeywordsByTopic] = useState({});
 
@@ -221,6 +222,10 @@ export default function App() {
     () => topics.find((t) => t.id === selectedTopicId) || null,
     [topics, selectedTopicId]
   );
+
+  useEffect(() => {
+    setReviewRunDetail(null);
+  }, [selectedTopicId]);
 
   const relationTypesSig = useMemo(
     () => [...relationTypes].slice().sort().join("|"),
@@ -442,6 +447,7 @@ export default function App() {
         topic_id: selectedTopicId,
       });
       setReviewText(data.review || "");
+      setReviewRunDetail(null);
       setReviewMeta({
         paperCount: data.paper_count || 0,
         cached: !!data.cached,
@@ -462,10 +468,12 @@ export default function App() {
     setIsLoading(true);
     setLoadingMessage("Generating evidence-first literature review...");
     setError("");
+    setReviewRunDetail(null);
     try {
       const data = await api("/literature-review-v2", "POST", token, {
         topic_id: selectedTopicId,
         mode: "evidence_first",
+        max_papers: null,
         save_to_topic: true,
         retrieval: {
           chunk_k_per_paper: 3,
@@ -474,6 +482,7 @@ export default function App() {
         },
       });
       setReviewText(data.review || "");
+      const metrics = data.metrics && typeof data.metrics === "object" ? data.metrics : {};
       setReviewMeta({
         paperCount: data.paper_count || 0,
         cached: false,
@@ -484,6 +493,7 @@ export default function App() {
         warnings: data.warnings || [],
         status: data.status,
         cachedEvidenceCount: data.cached_evidence_count,
+        metrics,
       });
       await refreshTopics();
     } catch (e) {
@@ -492,6 +502,16 @@ export default function App() {
       setReviewLoading(false);
       setIsLoading(false);
       setLoadingMessage("");
+    }
+  }
+
+  async function loadReviewRunEvidence() {
+    if (!token || !reviewMeta?.reviewRunId) return;
+    try {
+      const data = await api(`/review-runs/${reviewMeta.reviewRunId}`, "GET", token);
+      setReviewRunDetail(data);
+    } catch (e) {
+      setErrorWithToast(e.message);
     }
   }
 
@@ -522,6 +542,7 @@ export default function App() {
     setReadingItems([]);
     setReviewText("");
     setReviewMeta(null);
+    setReviewRunDetail(null);
     setUsers([]);
   }
 
@@ -1721,10 +1742,10 @@ onClick={() => setSelectedTopicId(topic.id)}
                   <p className="muted-line">Current topic: <strong>{selectedTopic.title}</strong></p>
                   <div className="button-row">
                     <button className="button button-primary" onClick={generateLiteratureReview} disabled={reviewLoading}>
-                      {reviewLoading ? "Generating..." : "Generate review"}
+                      {reviewLoading ? "Generating..." : "Generate Fast Draft"}
                     </button>
                     <button className="button button-primary" onClick={generateLiteratureReviewV2} disabled={reviewLoading}>
-                      {reviewLoading ? "Generating..." : "Evidence-first review"}
+                      {reviewLoading ? "Generating..." : "Generate Evidence-first Review"}
                     </button>
                     <button className="button button-secondary" onClick={() => { setEditedReview(selectedTopic?.review || reviewText || ""); setIsEditingReview(true); }}>
                       {selectedTopic?.review || reviewText ? "Edit Review" : "Write Manual"}
@@ -1732,6 +1753,49 @@ onClick={() => setSelectedTopicId(topic.id)}
                     <button className="button button-secondary" onClick={() => exportCitations("bibtex")}>Export BibTeX</button>
                     <button className="button button-secondary" onClick={() => exportCitations("apa")}>Export APA</button>
                   </div>
+                  {reviewMeta?.evidenceFirst && reviewMeta.reviewRunId > 0 && (
+                    <div className="muted-line" style={{ marginTop: "0.65rem", fontSize: "0.88rem", lineHeight: 1.5 }}>
+                      <div><strong>Review run</strong> #{reviewMeta.reviewRunId}</div>
+                      <div><strong>Papers</strong>: {reviewMeta.paperCount} · <strong>Evidence cards</strong>: {reviewMeta.evidenceCount}</div>
+                      <div><strong>Avg evidence confidence</strong>:{" "}
+                        {typeof reviewMeta.metrics?.average_evidence_confidence === "number"
+                          ? reviewMeta.metrics.average_evidence_confidence.toFixed(3)
+                          : "—"}
+                      </div>
+                      <div><strong>Papers cited (est.)</strong>:{" "}
+                        {typeof reviewMeta.metrics?.papers_cited_in_review_estimate === "number"
+                          ? reviewMeta.metrics.papers_cited_in_review_estimate
+                          : "—"}
+                      </div>
+                      <div><strong>Cached evidence reuse</strong>: {reviewMeta.cachedEvidenceCount ?? 0}</div>
+                      {reviewRunDetail ? (
+                        <>
+                          <button type="button" className="button button-secondary" style={{ marginTop: "0.4rem" }} onClick={() => setReviewRunDetail(null)}>
+                            Hide evidence
+                          </button>
+                          <pre
+                            className="muted-line"
+                            style={{
+                              marginTop: "0.5rem",
+                              maxHeight: "280px",
+                              overflow: "auto",
+                              fontSize: "0.78rem",
+                              padding: "0.5rem",
+                              background: "#f4f8f8",
+                              borderRadius: "6px",
+                              border: "1px solid #e0e8e8",
+                            }}
+                          >
+                            {JSON.stringify(reviewRunDetail, null, 2)}
+                          </pre>
+                        </>
+                      ) : (
+                        <button type="button" className="button button-secondary" style={{ marginTop: "0.4rem" }} onClick={loadReviewRunEvidence}>
+                          View Evidence
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {reviewMeta?.warnings?.length > 0 && (
                     <ul className="muted-line" style={{ marginTop: "0.5rem", fontSize: "0.85rem" }}>
                       {reviewMeta.warnings.map((w, i) => (
