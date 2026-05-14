@@ -210,7 +210,9 @@ class SearchRun(Base):
         back_populates="search_run", cascade="all, delete-orphan"
     )
     llm_traces: Mapped[list["LLMTrace"]] = relationship(
-        back_populates="search_run", cascade="all, delete-orphan"
+        back_populates="search_run",
+        cascade="all, delete-orphan",
+        foreign_keys="LLMTrace.search_run_id",
     )
 
 
@@ -281,6 +283,9 @@ class LLMTrace(Base):
     search_run_id: Mapped[int | None] = mapped_column(
         ForeignKey("search_runs.id"), nullable=True, index=True
     )
+    review_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("review_runs.id"), nullable=True, index=True
+    )
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     topic_id: Mapped[int | None] = mapped_column(ForeignKey("research_topics.id"), nullable=True, index=True)
 
@@ -300,7 +305,14 @@ class LLMTrace(Base):
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
-    search_run: Mapped[SearchRun | None] = relationship(back_populates="llm_traces")
+    search_run: Mapped[SearchRun | None] = relationship(
+        back_populates="llm_traces",
+        foreign_keys="LLMTrace.search_run_id",
+    )
+    review_run: Mapped["ReviewRun | None"] = relationship(
+        back_populates="llm_traces",
+        foreign_keys="LLMTrace.review_run_id",
+    )
 
 
 class ReviewRun(Base):
@@ -345,6 +357,11 @@ class ReviewRun(Base):
     section_drafts: Mapped[list["ReviewSectionDraft"]] = relationship(
         back_populates="review_run",
         cascade="all, delete-orphan",
+    )
+
+    llm_traces: Mapped[list["LLMTrace"]] = relationship(
+        back_populates="review_run",
+        foreign_keys="LLMTrace.review_run_id",
     )
 
 
