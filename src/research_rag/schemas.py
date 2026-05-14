@@ -312,6 +312,7 @@ class ReviewRunDetailResponse(BaseModel):
     mode: str
     model: str
     status: str
+    error: str = ""
     paper_count: int
     evidence_count: int
     section_count: int = 0

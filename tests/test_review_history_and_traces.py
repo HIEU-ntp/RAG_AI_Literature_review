@@ -164,6 +164,56 @@ def test_review_run_detail_includes_traces(client):
         db.close()
 
 
+def test_review_run_detail_omit_traces_when_include_traces_false(client):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+
+    db = _session()
+    try:
+        user = _create_user(db, "notrace@example.com")
+        topic = _create_topic(db, user)
+        run = _create_review_bundle(db, user, topic, stage="review_extract")
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            response = client.get(f"/review-runs/{run.id}?include_traces=false")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["traces"] == []
+        assert len(data["evidence"]) == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+def test_delete_review_run_forbidden_for_other_user(client):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+    from research_rag.models import ReviewRun
+
+    db = _session()
+    try:
+        user_a = _create_user(db, "own2@example.com")
+        user_b = _create_user(db, "oth2@example.com")
+        topic = _create_topic(db, user_a)
+        run = _create_review_bundle(db, user_a, topic)
+
+        app.dependency_overrides[get_current_user] = lambda: user_b
+        try:
+            response = client.delete(f"/review-runs/{run.id}")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 404
+        assert db.query(ReviewRun).filter(ReviewRun.id == run.id).count() == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
 def test_review_run_detail_forbidden_for_other_user(client):
     from research_rag.api import app
     from research_rag.deps import get_current_user
@@ -178,6 +228,29 @@ def test_review_run_detail_forbidden_for_other_user(client):
         app.dependency_overrides[get_current_user] = lambda: user_b
         try:
             response = client.get(f"/review-runs/{run.id}")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+def test_review_run_traces_forbidden_for_other_user(client):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+
+    db = _session()
+    try:
+        user_a = _create_user(db, "ta_owner@example.com")
+        user_b = _create_user(db, "ta_other@example.com")
+        topic = _create_topic(db, user_a)
+        run = _create_review_bundle(db, user_a, topic)
+
+        app.dependency_overrides[get_current_user] = lambda: user_b
+        try:
+            response = client.get(f"/review-runs/{run.id}/traces")
         finally:
             app.dependency_overrides.clear()
 

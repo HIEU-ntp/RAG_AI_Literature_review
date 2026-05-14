@@ -136,6 +136,7 @@ def serialize_review_run_detail(
         "mode": run.mode,
         "model": run.model,
         "status": run.status,
+        "error": run.error or "",
         "paper_count": run.paper_count,
         "evidence_count": run.evidence_count,
         "section_count": getattr(run, "section_count", 0) or 0,
