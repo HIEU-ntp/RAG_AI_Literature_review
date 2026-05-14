@@ -24,6 +24,7 @@ from .models import (
     ResearchTopic,
     ReviewEvidence,
     ReviewRun,
+    ReviewSectionDraft,
     SearchLog,
     SearchResultLog,
     SearchRun,
@@ -59,6 +60,7 @@ from .schemas import (
     RegisterRequest,
     ReviewEvidenceResponse,
     ReviewRunDetailResponse,
+    ReviewSectionDraftResponse,
     SaveReadingRequest,
     ScoreBreakdown,
     SearchRequest,
@@ -186,9 +188,29 @@ def _delete_search_run_children(db: Session, search_run_ids: list[int]) -> None:
 def _delete_review_run_children(db: Session, review_run_ids: list[int]) -> None:
     if not review_run_ids:
         return
+    db.query(ReviewSectionDraft).filter(
+        ReviewSectionDraft.review_run_id.in_(review_run_ids)
+    ).delete(synchronize_session=False)
     db.query(ReviewEvidence).filter(
         ReviewEvidence.review_run_id.in_(review_run_ids)
     ).delete(synchronize_session=False)
+
+
+def _fix_review_tables() -> None:
+    engine = get_engine()
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+
+    if "review_runs" not in tables:
+        return
+
+    columns = {column["name"] for column in inspector.get_columns("review_runs")}
+
+    with engine.begin() as conn:
+        if "section_count" not in columns:
+            conn.execute(text("ALTER TABLE review_runs ADD COLUMN section_count INTEGER DEFAULT 0"))
+        if "plan_json" not in columns:
+            conn.execute(text("ALTER TABLE review_runs ADD COLUMN plan_json TEXT DEFAULT '{}'"))
 
 
 @app.on_event("startup")
@@ -202,6 +224,10 @@ async def startup_event():
             _fix_trace_tables()
         except Exception as exc:
             print(f"Warning: trace table schema fixer failed: {exc}")
+        try:
+            _fix_review_tables()
+        except Exception as exc:
+            print(f"Warning: review table schema fixer failed: {exc}")
     except Exception as e:
         print(f"Warning: DB initialization during startup: {e}")
 
@@ -575,6 +601,17 @@ def cleanup_old_data(
                OR topic_id IN (
                     SELECT id FROM research_topics WHERE user_id != :uid
                )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM review_section_drafts
+            WHERE review_run_id IN (
+                SELECT id FROM review_runs WHERE user_id != :uid
+            )
             """
         ),
         params,
@@ -1809,6 +1846,7 @@ def literature_review_v2(
             user_id=current_user.id,
             mode=payload.mode,
             max_papers=payload.max_papers,
+            max_sections=payload.max_sections,
             chunk_k_per_paper=payload.retrieval.chunk_k_per_paper,
             use_fulltext=payload.retrieval.use_fulltext,
             use_abstract_fallback=payload.retrieval.use_abstract_fallback,
@@ -1833,7 +1871,7 @@ def get_review_run(
 ) -> ReviewRunDetailResponse:
     run = (
         db.query(ReviewRun)
-        .options(joinedload(ReviewRun.evidence_items))
+        .options(joinedload(ReviewRun.evidence_items), joinedload(ReviewRun.section_drafts))
         .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
         .first()
     )
@@ -1870,6 +1908,49 @@ def get_review_run(
     if not isinstance(rw, list):
         rw = []
 
+    plan = safe_json_loads(run.plan_json, {})
+    if not isinstance(plan, dict):
+        plan = {}
+
+    section_responses: list[ReviewSectionDraftResponse] = []
+    for sec in sorted(run.section_drafts, key=lambda item: item.section_order):
+        qj = safe_json_loads(sec.questions_json, [])
+        if not isinstance(qj, list):
+            qj = []
+        ej = safe_json_loads(sec.evidence_ids_json, [])
+        if not isinstance(ej, list):
+            ej = []
+        eids: list[int] = []
+        for x in ej:
+            try:
+                eids.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        cj = safe_json_loads(sec.citations_json, [])
+        if not isinstance(cj, list):
+            cj = []
+        vj = safe_json_loads(sec.verification_json, {})
+        if not isinstance(vj, dict):
+            vj = {}
+        wj = safe_json_loads(sec.warnings_json, [])
+        if not isinstance(wj, list):
+            wj = []
+        section_responses.append(
+            ReviewSectionDraftResponse(
+                id=sec.id,
+                section_order=sec.section_order,
+                title=sec.title,
+                purpose=sec.purpose,
+                questions=[str(x) for x in qj],
+                evidence_ids=eids,
+                section_text=sec.section_text,
+                citations=cj,
+                verification=vj,
+                warnings=[str(x) for x in wj],
+                status=sec.status,
+            )
+        )
+
     return ReviewRunDetailResponse(
         id=run.id,
         topic_id=run.topic_id,
@@ -1879,10 +1960,13 @@ def get_review_run(
         status=run.status,
         paper_count=run.paper_count,
         evidence_count=run.evidence_count,
+        section_count=run.section_count,
         final_review=run.final_review,
+        plan=plan,
         metrics=m,
         warnings=[str(x) for x in rw],
         evidence=evidence_responses,
+        sections=section_responses,
     )
 
 
