@@ -425,6 +425,15 @@ class ReviewHumanFeedbackRequest(BaseModel):
     issue_tags: list[str] = Field(default_factory=list)
 
 
+class ReviewRunCompareResponse(BaseModel):
+    run_a: int
+    run_b: int
+    overall_quality_score_delta: float | None = None
+    evidence_coverage_delta: float | None = None
+    supported_paragraph_ratio_delta: float | None = None
+    error: str | None = None
+
+
 class ReviewHumanFeedbackResponse(BaseModel):
     id: int
     review_run_id: int

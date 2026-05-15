@@ -75,6 +75,7 @@ from .schemas import (
     ReviewEvaluationRequest,
     ReviewEvaluationResponse,
     ReviewEvaluationSummaryResponse,
+    ReviewRunCompareResponse,
     ReviewGapDetectionRequest,
     ReviewHumanFeedbackRequest,
     ReviewHumanFeedbackResponse,
@@ -117,7 +118,11 @@ from .services.review_expansion_search import (
     approve_expansion_candidates,
     search_expansion_candidates,
 )
-from .services.review_evaluation import evaluate_review_run
+from .services.review_evaluation import (
+    compare_review_runs,
+    evaluate_review_run,
+    export_review_evaluation_bundle,
+)
 from .services.review_feedback import save_review_feedback, serialize_review_feedback
 from .services.review_llm_judge import judge_review_quality
 from .services.review_plan_workflow import approve_review_plan, refresh_plan_after_expansion
@@ -2525,6 +2530,8 @@ def evaluate_review_run_endpoint(
     if run.status != "completed" or not (run.final_review or "").strip():
         raise HTTPException(status_code=400, detail="Only completed review runs can be evaluated")
 
+    include_judge = bool(payload.include_llm_judge and settings.review_enable_llm_judge)
+
     if not payload.force:
         existing = (
             db.query(ReviewEvaluationRun)
@@ -2533,10 +2540,11 @@ def evaluate_review_run_endpoint(
             .first()
         )
         if existing:
-            return _serialize_evaluation_response(db, existing)
+            needs_judge_upgrade = include_judge and not existing.include_llm_judge
+            if not needs_judge_upgrade:
+                return _serialize_evaluation_response(db, existing)
 
     judge_result = None
-    include_judge = bool(payload.include_llm_judge and settings.review_enable_llm_judge)
     if include_judge:
         try:
             judge_result = judge_review_quality(db, review_run=run)
@@ -2554,6 +2562,53 @@ def evaluate_review_run_endpoint(
         raise HTTPException(status_code=500, detail=f"Evaluation failed: {str(exc)[:500]}")
 
     return _serialize_evaluation_response(db, evaluation)
+
+
+@app.get("/review-runs/compare", response_model=ReviewRunCompareResponse)
+def compare_review_runs_endpoint(
+    run_a: int = Query(..., ge=1),
+    run_b: int = Query(..., ge=1),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewRunCompareResponse:
+    if run_a == run_b:
+        raise HTTPException(status_code=400, detail="run_a and run_b must differ")
+
+    row_a = _get_review_run_for_user(db, review_run_id=run_a, user_id=current_user.id)
+    row_b = _get_review_run_for_user(db, review_run_id=run_b, user_id=current_user.id)
+    if not row_a or not row_b:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    result = compare_review_runs(db, run_a=row_a, run_b=row_b)
+    if result.get("error"):
+        return ReviewRunCompareResponse(
+            run_a=run_a,
+            run_b=run_b,
+            error=str(result["error"]),
+        )
+    return ReviewRunCompareResponse(
+        run_a=run_a,
+        run_b=run_b,
+        overall_quality_score_delta=result.get("overall_quality_score_delta"),
+        evidence_coverage_delta=result.get("evidence_coverage_delta"),
+        supported_paragraph_ratio_delta=result.get("supported_paragraph_ratio_delta"),
+    )
+
+
+@app.get("/review-runs/{review_run_id}/evaluation/export")
+def export_review_run_evaluation(
+    review_run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    run = _get_review_run_for_user(db, review_run_id=review_run_id, user_id=current_user.id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    payload = export_review_evaluation_bundle(db, review_run=run)
+    if payload.get("error"):
+        raise HTTPException(status_code=404, detail=str(payload["error"]))
+    return payload
 
 
 @app.get("/review-runs/{review_run_id}/evaluation", response_model=ReviewEvaluationResponse)
