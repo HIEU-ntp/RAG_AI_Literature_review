@@ -1129,7 +1129,7 @@ export default function App() {
       searchMode === "simple_live" ? "llm_text" : searchMode === "live" ? "simple_live" : searchMode;
     return {
       topic_id: selectedTopicId,
-      original_query: query,
+      original_query: searchMode === "paper_aware" ? (query.trim() || null) : query.trim(),
       search_mode: mode,
       paper_context_id:
         searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
@@ -1162,13 +1162,21 @@ export default function App() {
   }
 
   async function runSearch() {
-    if (!query.trim() || !token) return;
+    if (!token) return;
+    const isPaperAware = searchMode === "paper_aware";
+
     if (!selectedTopicId) {
       setError("Select a topic first.");
       return;
     }
-    if (searchMode === "paper_aware" && !paperContextId) {
+
+    if (isPaperAware && !paperContextId) {
       setError("Upload a PDF first for paper-aware search.");
+      return;
+    }
+
+    if (!isPaperAware && !query.trim()) {
+      setError("Enter a search query.");
       return;
     }
 
@@ -1250,12 +1258,17 @@ export default function App() {
 
     try {
       let keywordsForSearch = [...selectedKeywords];
-      if (keywordsForSearch.length === 0) {
+
+      if (searchMode !== "paper_aware" && keywordsForSearch.length === 0) {
         setLoadingMessage("Extracting keywords with AI...");
-        const extractData = await api("/extract-keywords", "POST", token, { query });
+        const extractData = await api("/extract-keywords", "POST", token, { query: query.trim() });
         keywordsForSearch = extractData.keywords || [];
         setAiExtractedKeywords(keywordsForSearch);
         setSelectedKeywords(keywordsForSearch);
+      }
+
+      if (searchMode === "paper_aware" && !query.trim()) {
+        keywordsForSearch = [];
       }
       setLoadingMessage("Searching papers...");
 
@@ -1266,7 +1279,7 @@ export default function App() {
 
       const data = await api("/search", "POST", token, {
         topic_id: selectedTopicId,
-        query,
+        query: searchMode === "paper_aware" ? (query.trim() || null) : query.trim(),
         top_k: Number(topK),
         search_mode: searchMode === "live" ? "simple_live" : searchMode,
         use_query_planning: usePlanning,
@@ -1304,7 +1317,7 @@ export default function App() {
   }
 
   async function previewQueryPlan() {
-    if (!query.trim() || !token || !selectedTopicId) return;
+    if (!token || !selectedTopicId) return;
     if (searchMode === "paper_aware" && !paperContextId) {
       setError("Upload a PDF first to preview a paper-aware query plan.");
       return;
