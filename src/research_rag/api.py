@@ -1215,7 +1215,19 @@ def _paper_profile_default_query(paper_profile: PaperProfile) -> str:
     if getattr(paper_profile, "title", ""):
         return str(paper_profile.title).strip()[:500]
 
-    return "PDF-only paper-aware search"
+    return "academic literature search"
+
+
+def _coerce_pdf_only_original_types(plan: QueryPlan, *, include_original_variant: bool) -> QueryPlan:
+    if include_original_variant:
+        return plan
+    new_vars: list = []
+    for v in plan.query_variants:
+        if str(v.type).lower() == "original":
+            new_vars.append(v.model_copy(update={"type": "paper_profile"}))
+        else:
+            new_vars.append(v)
+    return plan.model_copy(update={"query_variants": new_vars})
 
 
 def _query_plan_log_payload(
@@ -1254,10 +1266,19 @@ def _query_plan_from_payload_or_llm(
                 status_code=422,
                 detail=f"Invalid query_plan_override: {e}",
             ) from e
+        if not include_original_variant:
+            if any(str(v.type).lower() == "original" for v in (plan.query_variants or [])):
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "PDF-only paper-aware mode cannot use query variants with type='original'. "
+                        "Refresh the query plan after uploading the PDF."
+                    ),
+                )
         return plan
     eq = effective_query if effective_query is not None else (payload.query or "")
     try:
-        return build_query_plan(
+        plan = build_query_plan(
             topic_title=topic.title,
             topic_description=topic.description,
             original_query=eq,
@@ -1268,15 +1289,17 @@ def _query_plan_from_payload_or_llm(
             max_query_variants=payload.max_query_variants,
             include_original_variant=include_original_variant,
         )
+        return _coerce_pdf_only_original_types(plan, include_original_variant=include_original_variant)
     except Exception as e:
         print(f"Query planning failed ({search_mode}): {e}")
         response_warnings.append("LLM query planning failed; using fallback plan.")
-        return build_fallback_query_plan(
+        plan_fb = build_fallback_query_plan(
             original_query=eq,
             topic_description=topic.description,
             paper_profile=paper_profile,
             include_original_variant=include_original_variant,
         )
+        return _coerce_pdf_only_original_types(plan_fb, include_original_variant=include_original_variant)
 
 
 @app.post("/search", response_model=SearchResponse)
@@ -2975,6 +2998,7 @@ def create_query_plan(
             max_query_variants=payload.max_query_variants,
             include_original_variant=include_original_variant,
         )
+        plan = _coerce_pdf_only_original_types(plan, include_original_variant=include_original_variant)
         log_llm_trace(
             db,
             search_run_id=None,
@@ -3001,6 +3025,7 @@ def create_query_plan(
             include_original_variant=include_original_variant,
         )
         plan.warnings.append(f"Query planning error: {e}")
+        plan = _coerce_pdf_only_original_types(plan, include_original_variant=include_original_variant)
         log_llm_trace(
             db,
             search_run_id=None,
@@ -3103,6 +3128,7 @@ def upload_paper_context(
             filename=paper_ctx.filename,
             extracted_text_length=len(paper_ctx.extracted_text),
             created_at=paper_ctx.created_at,
+            paper_profile=paper_profile,
         )
     
     except HTTPException:

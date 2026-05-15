@@ -30,6 +30,38 @@ def parse_json_object(raw: str) -> dict:
         raise
 
 
+def _fallback_query_from_paper_profile_json(paper_profile_json: str | None) -> str:
+    try:
+        data = json.loads(paper_profile_json or "{}")
+    except Exception:
+        data = {}
+
+    parts: list[str] = []
+
+    for key in ("title", "problem", "task", "domain"):
+        value = str(data.get(key) or "").strip()
+        if value:
+            parts.append(value)
+
+    for key in ("methods", "datasets", "metrics", "baselines", "key_terms"):
+        values = data.get(key) or []
+        if isinstance(values, list):
+            for item in values[:4]:
+                item_s = str(item).strip()
+                if item_s:
+                    parts.append(item_s)
+
+    suggestions = data.get("search_intent_suggestions") or []
+    if isinstance(suggestions, list):
+        for item in suggestions[:2]:
+            item_s = str(item).strip()
+            if item_s:
+                parts.append(item_s)
+
+    text = " ".join(parts).strip()
+    return text[:300] or "academic literature search"
+
+
 def chat_json(
     *,
     system_prompt: str,
@@ -318,7 +350,7 @@ def build_query_plan(
     original_query_clean = (original_query or "").strip()
 
     if not settings.openai_api_key:
-        fallback_query = original_query_clean or "paper-aware literature search"
+        fallback_query = original_query_clean or _fallback_query_from_paper_profile_json(paper_profile_json)
         fallback_type = "original" if include_original_variant and original_query_clean else "paper_profile"
         return {
             "plan_id": "fallback-plan",
@@ -462,7 +494,7 @@ def build_query_plan(
         plan_dict = parse_json_object(content)
         return plan_dict
     except (json.JSONDecodeError, ValueError) as e:
-        fallback_query = original_query_clean or "paper-aware literature search"
+        fallback_query = original_query_clean or _fallback_query_from_paper_profile_json(paper_profile_json)
         fallback_type = "original" if include_original_variant and original_query_clean else "paper_profile"
         return {
             "plan_id": "fallback-parse-error",

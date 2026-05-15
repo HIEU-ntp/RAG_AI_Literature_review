@@ -503,14 +503,13 @@ def score_variant_components(
 
     paper_text = f"{paper.get('title', '')} {paper.get('abstract', '')}"
     oq = (original_query or "").strip()
-    oq_l = oq.lower()
     orig_sem = 0.0
     exp_sem = 0.0
     for m in matched_variants:
         mq = str(m.get("query", "")).strip()
         sc = normalize_score(m.get("score"))
         t = str(m.get("type", "")).lower()
-        if mq.lower() == oq_l or t == "original":
+        if t == "original":
             w = float(m.get("priority", 1.0) or 1.0)
             orig_sem = max(orig_sem, min(1.0, w * sc))
         else:
@@ -523,7 +522,8 @@ def score_variant_components(
     if exp_sem <= 0.0:
         for m in matched_variants:
             mq = str(m.get("query", "")).strip()
-            if mq.lower() == oq_l:
+            t = str(m.get("type", "")).lower()
+            if t == "original":
                 continue
             w = float(m.get("priority", 0.7) or 0.7)
             s = keyword_overlap_score(paper_text, mq.split()) if mq else 0.0
