@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..models import (
     ReviewEvaluationRun,
     ReviewEvidence,
+    ReviewHumanFeedback,
     ReviewMetric,
     ReviewRun,
     ReviewSectionDraft,
@@ -322,6 +323,72 @@ def evaluate_review_run(
     db.commit()
     db.refresh(evaluation)
     return evaluation
+
+
+def export_review_evaluation_bundle(db: Session, *, review_run: ReviewRun) -> dict:
+    evaluation = (
+        db.query(ReviewEvaluationRun)
+        .filter(ReviewEvaluationRun.review_run_id == review_run.id)
+        .order_by(ReviewEvaluationRun.created_at.desc())
+        .first()
+    )
+    if not evaluation:
+        return {"error": "No evaluation found for this review run."}
+
+    metric_rows = (
+        db.query(ReviewMetric)
+        .filter(ReviewMetric.evaluation_run_id == evaluation.id)
+        .order_by(ReviewMetric.metric_name.asc())
+        .all()
+    )
+    feedback_rows = (
+        db.query(ReviewHumanFeedback)
+        .filter(ReviewHumanFeedback.review_run_id == review_run.id)
+        .order_by(ReviewHumanFeedback.created_at.asc())
+        .all()
+    )
+
+    from .review_feedback import serialize_review_feedback
+
+    summary = safe_json_loads(evaluation.summary_json, {})
+    if not isinstance(summary, dict):
+        summary = {}
+    metrics = safe_json_loads(evaluation.metrics_json, {})
+    if not isinstance(metrics, dict):
+        metrics = {}
+    judge = safe_json_loads(evaluation.judge_json, {})
+    if not isinstance(judge, dict):
+        judge = {}
+    warnings = safe_json_loads(evaluation.warnings_json, [])
+    if not isinstance(warnings, list):
+        warnings = []
+
+    return {
+        "review_run_id": review_run.id,
+        "topic_id": review_run.topic_id,
+        "mode": review_run.mode,
+        "status": review_run.status,
+        "evaluation": {
+            "id": evaluation.id,
+            "evaluator_version": evaluation.evaluator_version,
+            "include_llm_judge": evaluation.include_llm_judge,
+            "summary": summary,
+            "metrics": metrics,
+            "judge": judge,
+            "warnings": [str(w) for w in warnings],
+            "metric_items": [
+                {
+                    "metric_name": row.metric_name,
+                    "metric_value": row.metric_value,
+                    "metric": safe_json_loads(row.metric_json, {}),
+                }
+                for row in metric_rows
+            ],
+            "created_at": evaluation.created_at,
+            "latency_ms": evaluation.latency_ms,
+        },
+        "human_feedback": [serialize_review_feedback(row) for row in feedback_rows],
+    }
 
 
 def compare_review_runs(db: Session, *, run_a: ReviewRun, run_b: ReviewRun) -> dict:

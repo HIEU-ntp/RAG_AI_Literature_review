@@ -589,14 +589,14 @@ export default function App() {
     return reviewRunDetail?.id || reviewMeta?.reviewRunId || 0;
   }
 
-  async function evaluateSelectedReviewRun(includeLlmJudge = false) {
+  async function evaluateSelectedReviewRun(includeLlmJudge = false, force = false) {
     const runId = activeReviewRunId();
     if (!token || !runId) return;
     setIsEvaluatingReview(true);
     try {
       const data = await api(`/review-runs/${runId}/evaluate`, "POST", token, {
         include_llm_judge: includeLlmJudge,
-        force: false,
+        force,
       });
       setSelectedReviewEvaluation(data);
       setNoticeWithToast("Review evaluation complete.");
@@ -643,25 +643,25 @@ export default function App() {
         include_traces: "true",
       });
       setReviewRunDetail(data);
-      if (data.latest_evaluation) {
-        setSelectedReviewEvaluation({
-          id: data.latest_evaluation.id,
-          review_run_id: data.id,
-          status: data.latest_evaluation.status,
-          evaluator_version: data.latest_evaluation.evaluator_version,
-          include_llm_judge: data.latest_evaluation.include_llm_judge,
-          summary: data.latest_evaluation.summary || {},
-          metrics: {},
-          judge: {},
-          warnings: data.latest_evaluation.warnings || [],
-          metric_items: [],
-        });
-      } else if (data.status === "completed") {
+      if (data.status === "completed") {
         try {
           const evalData = await api(`/review-runs/${reviewRunId}/evaluation`, "GET", token);
           setSelectedReviewEvaluation(evalData);
         } catch (evalErr) {
-          if (!String(evalErr.message || "").includes("404")) {
+          if (!String(evalErr.message || "").includes("404") && data.latest_evaluation) {
+            setSelectedReviewEvaluation({
+              id: data.latest_evaluation.id,
+              review_run_id: data.id,
+              status: data.latest_evaluation.status,
+              evaluator_version: data.latest_evaluation.evaluator_version,
+              include_llm_judge: data.latest_evaluation.include_llm_judge,
+              summary: data.latest_evaluation.summary || {},
+              metrics: {},
+              judge: {},
+              warnings: data.latest_evaluation.warnings || [],
+              metric_items: [],
+            });
+          } else if (!String(evalErr.message || "").includes("404")) {
             setErrorWithToast(evalErr.message);
           }
         }
@@ -2751,6 +2751,14 @@ onClick={() => setSelectedTopicId(topic.id)}
                                   onClick={loadReviewEvaluation}
                                 >
                                   Reload evaluation
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-small"
+                                  onClick={() => evaluateSelectedReviewRun(false, true)}
+                                  disabled={isEvaluatingReview}
+                                >
+                                  Re-run (force)
                                 </button>
                               </div>
                               {selectedReviewEvaluation && (
