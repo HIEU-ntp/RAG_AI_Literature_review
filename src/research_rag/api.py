@@ -23,6 +23,7 @@ from .models import (
     ReadingListItem,
     ResearchTopic,
     ReviewEvidence,
+    ReviewEvidenceCache,
     ReviewRun,
     ReviewSectionDraft,
     SearchLog,
@@ -58,6 +59,7 @@ from .schemas import (
     QueryVariantTraceResponse,
     ReadingItemResponse,
     RegisterRequest,
+    ReviewBudgetConfig,
     ReviewGenerateFromPlanRequest,
     ReviewLLMTraceResponse,
     ReviewPlanApprovalRequest,
@@ -116,6 +118,27 @@ from .clients.openai_client import summarize_relevance
 from .settings import settings
 
 app = FastAPI(title=settings.app_name)
+
+
+def _validate_review_budget_payload(budget: ReviewBudgetConfig) -> None:
+    if budget.max_papers is not None and budget.max_papers > settings.review_hard_max_papers:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_papers cannot exceed {settings.review_hard_max_papers}",
+        )
+    if budget.max_sections is not None and budget.max_sections > settings.review_hard_max_sections:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_sections cannot exceed {settings.review_hard_max_sections}",
+        )
+    if (
+        budget.chunk_k_per_paper is not None
+        and budget.chunk_k_per_paper > settings.review_hard_chunk_k_per_paper
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"chunk_k_per_paper cannot exceed {settings.review_hard_chunk_k_per_paper}",
+        )
 
 _allowed_origins = ["*"]
 _cors_env = os.environ.get("CORS_ORIGINS", "")
@@ -497,6 +520,10 @@ def admin_delete_user(
             synchronize_session=False
         )
 
+    db.query(ReviewEvidenceCache).filter(ReviewEvidenceCache.user_id == user.id).delete(
+        synchronize_session=False
+    )
+
     topic_ids = [
         tid for (tid,) in db.query(ResearchTopic.id).filter(ResearchTopic.user_id == user.id).all()
     ]
@@ -695,6 +722,11 @@ def cleanup_old_data(
     )
 
     db.execute(
+        text("DELETE FROM review_evidence_cache WHERE user_id != :uid"),
+        params,
+    )
+
+    db.execute(
         text(
             """
             DELETE FROM review_runs
@@ -871,6 +903,10 @@ def delete_topic(
         db.query(ReviewRun).filter(ReviewRun.id.in_(review_run_ids)).delete(
             synchronize_session=False
         )
+
+    db.query(ReviewEvidenceCache).filter(ReviewEvidenceCache.topic_id == topic_id).delete(
+        synchronize_session=False
+    )
 
     search_run_ids = [
         row[0]
@@ -1911,6 +1947,8 @@ def literature_review_v2(
             detail="max_sections must be between 1 and 6",
         )
 
+    _validate_review_budget_payload(payload.budget)
+
     try:
         result = build_evidence_first_review(
             db,
@@ -1923,9 +1961,13 @@ def literature_review_v2(
             use_fulltext=payload.retrieval.use_fulltext,
             use_abstract_fallback=payload.retrieval.use_abstract_fallback,
             save_to_topic=payload.save_to_topic,
+            budget_config=payload.budget,
         )
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Topic not found")
+    except ValueError as exc:
+        msg = str(exc)
+        if "Topic not found" in msg:
+            raise HTTPException(status_code=404, detail=msg)
+        raise HTTPException(status_code=400, detail=msg)
     except Exception as exc:
         raise HTTPException(
             status_code=500,
@@ -1947,6 +1989,8 @@ def prepare_review_plan(
     if payload.max_sections < 1 or payload.max_sections > 6:
         raise HTTPException(status_code=400, detail="max_sections must be between 1 and 6")
 
+    _validate_review_budget_payload(payload.budget)
+
     topic = (
         db.query(ResearchTopic)
         .filter(ResearchTopic.id == payload.topic_id, ResearchTopic.user_id == current_user.id)
@@ -1966,9 +2010,13 @@ def prepare_review_plan(
             chunk_k_per_paper=payload.retrieval.chunk_k_per_paper,
             use_fulltext=payload.retrieval.use_fulltext,
             use_abstract_fallback=payload.retrieval.use_abstract_fallback,
+            budget_config=payload.budget,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        msg = str(exc)
+        if "Topic not found" in msg:
+            raise HTTPException(status_code=404, detail=msg)
+        raise HTTPException(status_code=400, detail=msg)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Review plan preparation failed: {str(exc)[:500]}")
 
