@@ -452,6 +452,83 @@ class ReviewEvidenceCache(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class ReviewGap(Base):
+    __tablename__ = "review_gaps"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+
+    gap_type: Mapped[str] = mapped_column(String(64), default="coverage", index=True)
+    section_title: Mapped[str] = mapped_column(Text, default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    rationale: Mapped[str] = mapped_column(Text, default="")
+    severity: Mapped[float] = mapped_column(Float, default=0.0)
+
+    suggested_queries_json: Mapped[str] = mapped_column(Text, default="[]")
+    related_evidence_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    status: Mapped[str] = mapped_column(String(32), default="open", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class ReviewExpansionQuery(Base):
+    __tablename__ = "review_expansion_queries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+    gap_id: Mapped[int | None] = mapped_column(ForeignKey("review_gaps.id"), nullable=True, index=True)
+
+    query_text: Mapped[str] = mapped_column(Text, default="")
+    rationale: Mapped[str] = mapped_column(Text, default="")
+    priority: Mapped[int] = mapped_column(Integer, default=1, index=True)
+    provider: Mapped[str] = mapped_column(String(64), default="multi")
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+
+    candidate_count: Mapped[int] = mapped_column(Integer, default=0)
+    selected_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class ReviewExpansionCandidate(Base):
+    __tablename__ = "review_expansion_candidates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), index=True)
+    expansion_query_id: Mapped[int] = mapped_column(
+        ForeignKey("review_expansion_queries.id"), index=True
+    )
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+
+    provider: Mapped[str] = mapped_column(String(64), default="")
+    provider_id: Mapped[str] = mapped_column(String(255), default="", index=True)
+
+    title: Mapped[str] = mapped_column(Text, default="")
+    abstract: Mapped[str] = mapped_column(Text, default="")
+    authors: Mapped[str] = mapped_column(Text, default="")
+    year: Mapped[str] = mapped_column(String(32), default="")
+    venue: Mapped[str] = mapped_column(String(255), default="")
+    url: Mapped[str] = mapped_column(Text, default="")
+
+    relevance_score: Mapped[float] = mapped_column(Float, default=0.0)
+    rationale: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="suggested", index=True)
+
+    reading_list_item_id: Mapped[int | None] = mapped_column(
+        ForeignKey("reading_list_items.id"), nullable=True, index=True
+    )
+    review_evidence_id: Mapped[int | None] = mapped_column(
+        ForeignKey("review_evidence.id"), nullable=True, index=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
 class ReviewSectionDraft(Base):
     __tablename__ = "review_section_drafts"
 
