@@ -280,6 +280,101 @@ class ReviewGenerateFromPlanRequest(BaseModel):
     force: bool = False
 
 
+class ReviewGapResponse(BaseModel):
+    id: int
+    gap_type: str
+    section_title: str = ""
+    description: str
+    rationale: str = ""
+    severity: float = 0.0
+    suggested_queries: list[str] = Field(default_factory=list)
+    related_evidence_ids: list[int] = Field(default_factory=list)
+    status: str = "open"
+
+
+class ReviewExpansionQueryResponse(BaseModel):
+    id: int
+    gap_id: int | None = None
+    query_text: str
+    rationale: str = ""
+    priority: int = 1
+    provider: str = "multi"
+    status: str = "pending"
+    candidate_count: int = 0
+    selected_count: int = 0
+
+
+class ReviewExpansionCandidateResponse(BaseModel):
+    id: int
+    expansion_query_id: int
+    provider: str = ""
+    provider_id: str = ""
+    title: str
+    abstract: str = ""
+    authors: str = ""
+    year: str = ""
+    venue: str = ""
+    url: str = ""
+    relevance_score: float = 0.0
+    rationale: str = ""
+    status: str = "suggested"
+    reading_list_item_id: int | None = None
+    review_evidence_id: int | None = None
+
+
+class ReviewGapDetectionRequest(BaseModel):
+    max_gaps: int = 5
+    min_severity: float | None = None
+
+
+class ReviewGapDetectionResponse(BaseModel):
+    review_run_id: int
+    gaps: list[ReviewGapResponse] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ReviewExpansionSearchRequest(BaseModel):
+    max_queries: int = 3
+    max_candidates_per_query: int = 5
+    min_gap_severity: float | None = None
+
+
+class ReviewExpansionSearchResponse(BaseModel):
+    review_run_id: int
+    queries: list[ReviewExpansionQueryResponse] = Field(default_factory=list)
+    candidates: list[ReviewExpansionCandidateResponse] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ReviewExpansionApprovalRequest(BaseModel):
+    candidate_ids: list[int]
+    max_approved_extra_papers: int | None = None
+    add_to_reading_list: bool = True
+    extract_evidence: bool = True
+
+
+class ReviewExpansionApprovalResponse(BaseModel):
+    review_run_id: int
+    approved_count: int
+    added_to_reading_list_count: int
+    evidence_created_count: int
+    candidates: list[ReviewExpansionCandidateResponse] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ReviewPlanRefreshAfterExpansionRequest(BaseModel):
+    max_sections: int = 5
+    replace_existing_plan: bool = True
+
+
+class ReviewPlanRefreshAfterExpansionResponse(BaseModel):
+    review_run_id: int
+    plan: dict[str, Any] = Field(default_factory=dict)
+    gaps: list[ReviewGapResponse] = Field(default_factory=list)
+    evidence_count: int
+    warnings: list[str] = Field(default_factory=list)
+
+
 class LiteratureReviewV2Request(BaseModel):
     topic_id: int
     mode: str = "evidence_first"
