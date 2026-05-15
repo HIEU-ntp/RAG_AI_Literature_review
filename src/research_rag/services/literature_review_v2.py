@@ -6,7 +6,13 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..models import ReadingListItem, ResearchTopic, ReviewEvidence, ReviewRun, ReviewSectionDraft
 from ..settings import settings
-from .review_costing import aggregate_review_run_cost
+from .review_budgeting import (
+    budget_to_dict,
+    estimate_review_cost_before_generation,
+    normalize_review_budget,
+    select_items_for_review,
+)
+from .review_costing import aggregate_review_run_cost, build_cache_summary
 from .review_extraction import extract_evidence_card
 from .review_plan_workflow import get_effective_plan
 from .review_planning import build_review_plan
@@ -14,6 +20,18 @@ from .review_serialization import serialize_review_evidence
 from .review_synthesis import synthesize_section
 from .review_utils import safe_json_dumps, safe_json_loads
 from .review_verification import verify_section
+
+
+def _phase5_cost_payload(
+    *,
+    budget_dict: dict,
+    cost_estimate: dict,
+    actual_cost: dict,
+) -> dict:
+    return {
+        "pre_run_estimate": cost_estimate,
+        "actual": actual_cost,
+    }
 
 
 def prepare_evidence_first_review_plan(
@@ -27,8 +45,15 @@ def prepare_evidence_first_review_plan(
     chunk_k_per_paper: int = 3,
     use_fulltext: bool = True,
     use_abstract_fallback: bool = True,
+    budget_config=None,
 ) -> dict:
-    max_sections = max(1, min(max_sections, 6))
+    budget = normalize_review_budget(
+        request_budget=budget_config,
+        max_papers=max_papers,
+        max_sections=max_sections,
+        chunk_k_per_paper=chunk_k_per_paper,
+    )
+    budget_dict = budget_to_dict(budget)
 
     topic = (
         db.query(ResearchTopic)
@@ -38,19 +63,15 @@ def prepare_evidence_first_review_plan(
     if not topic:
         raise ValueError("Topic not found")
 
-    query = (
+    items = (
         db.query(ReadingListItem)
         .options(joinedload(ReadingListItem.paper))
         .filter(
             ReadingListItem.user_id == user_id,
             ReadingListItem.topic_id == topic_id,
         )
-        .order_by(ReadingListItem.relevance_score.desc(), ReadingListItem.created_at.desc())
+        .all()
     )
-    if max_papers:
-        query = query.limit(max_papers)
-
-    items = query.all()
 
     if not items:
         return {
@@ -66,7 +87,25 @@ def prepare_evidence_first_review_plan(
             "evidence": [],
             "metrics": {},
             "cached_evidence_count": 0,
+            "budget": budget_dict,
+            "cache": {},
+            "cost": {"pre_run_estimate": {}, "actual": {}},
         }
+
+    selected_items = select_items_for_review(items=items, budget=budget)
+    cost_estimate = estimate_review_cost_before_generation(
+        selected_items=selected_items,
+        max_sections=budget.max_sections,
+    )
+
+    if (
+        budget.enforce_cost_limit
+        and cost_estimate["estimated_cost_usd"] > budget.max_estimated_cost_usd
+    ):
+        raise ValueError(
+            f"Estimated review cost ${cost_estimate['estimated_cost_usd']} exceeds limit "
+            f"${budget.max_estimated_cost_usd}. Reduce max_papers/max_sections or disable enforce_cost_limit."
+        )
 
     review_run = ReviewRun(
         user_id=user_id,
@@ -75,17 +114,19 @@ def prepare_evidence_first_review_plan(
         model=settings.openai_review_model,
         status="planned",
         plan_status="needs_user_review",
-        paper_count=len(items),
+        paper_count=len(selected_items),
         request_json=safe_json_dumps(
             {
                 "topic_id": topic_id,
                 "mode": mode,
-                "max_papers": max_papers,
-                "max_sections": max_sections,
-                "chunk_k_per_paper": chunk_k_per_paper,
+                "max_papers": budget.max_papers,
+                "max_sections": budget.max_sections,
+                "chunk_k_per_paper": budget.chunk_k_per_paper,
                 "use_fulltext": use_fulltext,
                 "use_abstract_fallback": use_abstract_fallback,
                 "phase": "prepare_plan",
+                "budget": budget_dict,
+                "cost_estimate": cost_estimate,
             }
         ),
         created_at=datetime.utcnow(),
@@ -96,16 +137,22 @@ def prepare_evidence_first_review_plan(
     cached_evidence_count = 0
     warnings: list[str] = []
     evidence_items: list[ReviewEvidence] = []
+    tier_counts: dict[str, int] = {"full": 0, "short": 0, "metadata_only": 0}
 
-    for item in items:
+    for item, extraction_tier in selected_items:
+        tier_counts[extraction_tier] = tier_counts.get(extraction_tier, 0) + 1
+
         evidence, cached = extract_evidence_card(
             db,
             review_run=review_run,
             topic=topic,
             item=item,
-            chunk_k=chunk_k_per_paper,
+            chunk_k=budget.chunk_k_per_paper,
             use_fulltext=use_fulltext,
             use_abstract_fallback=use_abstract_fallback,
+            extraction_tier=extraction_tier,
+            enable_cache=budget.enable_cache,
+            force_refresh_evidence=budget.force_refresh_evidence,
         )
         if cached:
             cached_evidence_count += 1
@@ -114,12 +161,18 @@ def prepare_evidence_first_review_plan(
             warnings.extend(str(w) for w in evidence_warnings)
         evidence_items.append(evidence)
 
+    if cost_estimate["estimated_cost_usd"] > settings.review_warn_estimated_cost_usd:
+        warnings.append(
+            f"Estimated review cost ${cost_estimate['estimated_cost_usd']} exceeds warning threshold "
+            f"${settings.review_warn_estimated_cost_usd}."
+        )
+
     plan = build_review_plan(
         db,
         review_run=review_run,
         topic=topic,
         evidence_items=evidence_items,
-        max_sections=max_sections,
+        max_sections=budget.max_sections,
     )
 
     evidence_summary = build_evidence_summary(evidence_items)
@@ -129,11 +182,21 @@ def prepare_evidence_first_review_plan(
         combined_plan_warnings = []
     combined_warnings = [str(w) for w in combined_plan_warnings] + warnings
 
+    cache_summary = build_cache_summary(
+        evidence_count=len(evidence_items),
+        cached_evidence_count=cached_evidence_count,
+        metadata_only_count=tier_counts.get("metadata_only", 0),
+        short_count=tier_counts.get("short", 0),
+        full_count=tier_counts.get("full", 0),
+    )
+
+    metrics = {"cache": cache_summary}
     review_run.evidence_count = len(evidence_items)
     review_run.evidence_summary_json = safe_json_dumps(evidence_summary)
     review_run.warnings_json = safe_json_dumps(combined_warnings)
     review_run.plan_json = safe_json_dumps(plan)
     review_run.section_count = len(plan.get("sections", []))
+    review_run.metrics_json = safe_json_dumps(metrics)
 
     req_payload = safe_json_loads(review_run.request_json, {})
     if not isinstance(req_payload, dict):
@@ -147,13 +210,19 @@ def prepare_evidence_first_review_plan(
     )
 
     db.flush()
-    review_run.cost_json = safe_json_dumps(
-        aggregate_review_run_cost(db, review_run_id=review_run.id)
-    )
+    actual_cost = aggregate_review_run_cost(db, review_run_id=review_run.id)
+    review_run.cost_json = safe_json_dumps(actual_cost)
 
     db.add(review_run)
     db.commit()
     db.refresh(review_run)
+
+    cache_response = {
+        "cached_evidence_count": cached_evidence_count,
+        "new_evidence_count": max(0, len(evidence_items) - cached_evidence_count),
+        "cache_hit_rate": cache_summary["cache_hit_rate"],
+        "tier_counts": tier_counts,
+    }
 
     return {
         "review_run_id": review_run.id,
@@ -161,13 +230,20 @@ def prepare_evidence_first_review_plan(
         "topic_title": topic.title,
         "status": review_run.status,
         "plan_status": review_run.plan_status,
-        "paper_count": len(items),
+        "paper_count": len(selected_items),
         "evidence_count": len(evidence_items),
         "plan": plan,
         "warnings": safe_json_loads(review_run.warnings_json, []),
         "evidence": [serialize_review_evidence(ev) for ev in evidence_items],
-        "metrics": safe_json_loads(review_run.metrics_json, {}),
+        "metrics": metrics,
         "cached_evidence_count": cached_evidence_count,
+        "budget": budget_dict,
+        "cache": cache_response,
+        "cost": _phase5_cost_payload(
+            budget_dict=budget_dict,
+            cost_estimate=cost_estimate,
+            actual_cost=actual_cost,
+        ),
     }
 
 
@@ -257,12 +333,18 @@ def generate_review_from_approved_plan(
 
         final_review = assemble_final_review(topic.title, section_drafts, plan)
 
+        existing_metrics = safe_json_loads(review_run.metrics_json, {})
+        if not isinstance(existing_metrics, dict):
+            existing_metrics = {}
+
         metrics = build_review_metrics(
             evidence_items=evidence_items,
             section_drafts=section_drafts,
             cached_evidence_count=cached_from_prepare,
             final_review=final_review,
         )
+        if isinstance(existing_metrics.get("cache"), dict):
+            metrics["cache"] = existing_metrics["cache"]
 
         plan_warnings = plan.get("warnings") or []
         if not isinstance(plan_warnings, list):
@@ -298,6 +380,20 @@ def generate_review_from_approved_plan(
         db.commit()
         db.refresh(review_run)
 
+        req_payload = safe_json_loads(review_run.request_json, {})
+        if not isinstance(req_payload, dict):
+            req_payload = {}
+        budget_dict = req_payload.get("budget", {})
+        if not isinstance(budget_dict, dict):
+            budget_dict = {}
+        cost_estimate = req_payload.get("cost_estimate", {})
+        if not isinstance(cost_estimate, dict):
+            cost_estimate = {}
+        actual_cost = safe_json_loads(review_run.cost_json, {})
+        if not isinstance(actual_cost, dict):
+            actual_cost = {}
+        cache_payload = metrics.get("cache", {}) if isinstance(metrics.get("cache"), dict) else {}
+
         return {
             "review_run_id": review_run.id,
             "topic_id": topic.id,
@@ -313,6 +409,13 @@ def generate_review_from_approved_plan(
             "warnings": combined_warnings,
             "cached_evidence_count": cached_from_prepare,
             "sections": build_section_responses(section_drafts),
+            "budget": budget_dict,
+            "cache": cache_payload,
+            "cost": _phase5_cost_payload(
+                budget_dict=budget_dict,
+                cost_estimate=cost_estimate,
+                actual_cost=actual_cost,
+            ),
         }
     except Exception as exc:
         review_run.status = "failed"
@@ -338,9 +441,8 @@ def build_evidence_first_review(
     use_fulltext: bool = True,
     use_abstract_fallback: bool = True,
     save_to_topic: bool = True,
+    budget_config=None,
 ) -> dict:
-    max_sections = max(1, min(max_sections, 6))
-
     prepared = prepare_evidence_first_review_plan(
         db,
         topic_id=topic_id,
@@ -351,6 +453,7 @@ def build_evidence_first_review(
         chunk_k_per_paper=chunk_k_per_paper,
         use_fulltext=use_fulltext,
         use_abstract_fallback=use_abstract_fallback,
+        budget_config=budget_config,
     )
 
     review_run_id = prepared.get("review_run_id", 0)
@@ -370,6 +473,9 @@ def build_evidence_first_review(
             "warnings": prepared.get("warnings", []),
             "cached_evidence_count": 0,
             "sections": [],
+            "budget": prepared.get("budget", {}),
+            "cache": prepared.get("cache", {}),
+            "cost": prepared.get("cost", {}),
         }
 
     run = db.query(ReviewRun).filter(ReviewRun.id == review_run_id, ReviewRun.user_id == user_id).first()
