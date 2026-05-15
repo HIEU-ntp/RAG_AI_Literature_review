@@ -711,6 +711,7 @@ class PaperContextResponse(BaseModel):
     filename: str
     extracted_text_length: int
     created_at: datetime
+    paper_profile: PaperProfile | None = None
 
 
 class SearchRunSummaryResponse(BaseModel):
