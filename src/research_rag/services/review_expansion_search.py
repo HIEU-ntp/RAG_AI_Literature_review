@@ -213,6 +213,9 @@ def approve_expansion_candidates(
     if not topic:
         raise ValueError("Topic not found for review run")
 
+    if settings.review_expansion_auto_save_approved_papers:
+        add_to_reading_list = True
+
     approved: list[ReviewExpansionCandidate] = []
 
     for cid in candidate_ids:
@@ -245,7 +248,7 @@ def approve_expansion_candidates(
         paper = _upsert_paper(db, hit=hit)
 
         item = None
-        if add_to_reading_list:
+        if add_to_reading_list or extract_evidence:
             item = (
                 db.query(ReadingListItem)
                 .filter(
@@ -265,7 +268,8 @@ def approve_expansion_candidates(
                 )
                 db.add(item)
                 db.flush()
-            candidate.reading_list_item_id = item.id
+            if add_to_reading_list:
+                candidate.reading_list_item_id = item.id
 
         candidate.status = "approved"
         db.add(candidate)

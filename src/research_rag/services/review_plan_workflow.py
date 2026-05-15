@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from ..models import ReviewEvidence, ReviewRun
+from ..settings import settings
 from .review_planning import build_review_plan
 from .review_utils import safe_json_dumps, safe_json_loads
 
@@ -139,7 +140,7 @@ def refresh_plan_after_expansion(
     max_sections: int = 5,
     replace_existing_plan: bool = True,
 ) -> dict:
-    max_sections = max(1, min(max_sections, 6))
+    max_sections = max(1, min(max_sections, settings.review_hard_max_sections))
 
     topic = review_run.topic
     if not topic:

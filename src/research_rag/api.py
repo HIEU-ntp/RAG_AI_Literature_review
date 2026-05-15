@@ -2241,6 +2241,21 @@ def expansion_search_review_run(
             detail=f"max_candidates_per_query cannot exceed {settings.review_hard_max_candidates_per_query}",
         )
 
+    if settings.review_max_refinement_rounds <= 1:
+        prior_search = (
+            db.query(ReviewExpansionQuery)
+            .filter(
+                ReviewExpansionQuery.review_run_id == run.id,
+                ReviewExpansionQuery.status.in_(["searched", "failed"]),
+            )
+            .count()
+        )
+        if prior_search > 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Expansion search already completed for this review run (one round only).",
+            )
+
     warnings: list[str] = []
     try:
         queries = generate_expansion_queries(
@@ -2388,6 +2403,8 @@ def refresh_review_run_plan(
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Plan refresh failed: {str(exc)[:500]}")
+
+    db.refresh(run)
 
     gaps = (
         db.query(ReviewGap)
