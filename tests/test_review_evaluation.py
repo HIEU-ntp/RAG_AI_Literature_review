@@ -217,6 +217,153 @@ def test_other_user_cannot_evaluate_review_run(client):
         db.close()
 
 
+def test_evaluate_review_run_endpoint_computes_citation_metrics(client):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+
+    db = _session()
+    try:
+        user = _create_user(db, "endpoint-cite@example.com")
+        topic = _create_topic(db, user)
+        run = _create_completed_review_run(
+            db, user, topic, final_review="Finding one [1] and two [1].", paper_id=1
+        )
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            response = client.post(
+                f"/review-runs/{run.id}/evaluate",
+                json={"include_llm_judge": False, "force": True},
+            )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["metrics"]["citation"]["citation_validity"] == 1.0
+        assert data["metrics"]["citation"]["evidence_coverage"] > 0
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+def test_compare_review_runs_endpoint(client):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+
+    db = _session()
+    try:
+        user = _create_user(db, "compare@example.com")
+        topic = _create_topic(db, user)
+        run_a = _create_completed_review_run(
+            db, user, topic, final_review="Low coverage [1].", paper_id=1
+        )
+        run_b = _create_completed_review_run(
+            db, user, topic, final_review="Better [1] and [2].", paper_id=1
+        )
+        from research_rag.models import ReviewEvidence
+
+        ev_b = ReviewEvidence(
+            review_run_id=run_b.id,
+            user_id=user.id,
+            topic_id=topic.id,
+            paper_id=2,
+            title="Paper 2",
+            year="2024",
+            confidence=0.8,
+            evidence_json="{}",
+            warnings_json="[]",
+        )
+        db.add(ev_b)
+        db.commit()
+
+        evaluate_review_run(db, review_run=run_a, include_llm_judge=False)
+        evaluate_review_run(db, review_run=run_b, include_llm_judge=False)
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            response = client.get(f"/review-runs/compare?run_a={run_a.id}&run_b={run_b.id}")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["run_a"] == run_a.id
+        assert data["run_b"] == run_b.id
+        assert data.get("error") is None
+        assert "overall_quality_score_delta" in data
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+def test_export_review_evaluation_endpoint(client):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+
+    db = _session()
+    try:
+        user = _create_user(db, "export@example.com")
+        topic = _create_topic(db, user)
+        run = _create_completed_review_run(db, user, topic, final_review="Text [1].")
+        evaluate_review_run(db, review_run=run, include_llm_judge=False)
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            response = client.get(f"/review-runs/{run.id}/evaluation/export")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["review_run_id"] == run.id
+        assert data["evaluation"]["metrics"]["citation"]["citation_validity"] == 1.0
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+def test_llm_judge_reruns_when_prior_evaluation_lacked_judge(client, monkeypatch):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+    from research_rag.settings import settings
+
+    db = _session()
+    try:
+        user = _create_user(db, "judge-upgrade@example.com")
+        topic = _create_topic(db, user)
+        run = _create_completed_review_run(db, user, topic, final_review="Supported [1].")
+        evaluate_review_run(db, review_run=run, include_llm_judge=False)
+
+        def fake_judge(db, *, review_run):
+            return {
+                "scores": {"structure": 5},
+                "overall_score": 5,
+                "strengths": [],
+                "weaknesses": [],
+                "recommended_fixes": [],
+            }
+
+        monkeypatch.setattr(settings, "review_enable_llm_judge", True)
+        monkeypatch.setattr("research_rag.api.judge_review_quality", fake_judge)
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            response = client.post(
+                f"/review-runs/{run.id}/evaluate",
+                json={"include_llm_judge": True, "force": False},
+            )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        assert response.json()["include_llm_judge"] is True
+        assert response.json()["judge"].get("overall_score") == 5
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
 def test_optional_llm_judge_is_mocked_and_saved(client, monkeypatch):
     from research_rag.api import app
     from research_rag.deps import get_current_user
