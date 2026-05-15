@@ -375,6 +375,73 @@ class ReviewPlanRefreshAfterExpansionResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class ReviewEvaluationRequest(BaseModel):
+    include_llm_judge: bool = False
+    force: bool = False
+
+
+class ReviewMetricResponse(BaseModel):
+    metric_name: str
+    metric_value: float
+    metric: dict[str, Any] = Field(default_factory=dict)
+
+
+class ReviewEvaluationResponse(BaseModel):
+    id: int
+    review_run_id: int
+    status: str
+    evaluator_version: str
+    include_llm_judge: bool = False
+    summary: dict[str, Any] = Field(default_factory=dict)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    judge: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    metric_items: list[ReviewMetricResponse] = Field(default_factory=list)
+    created_at: datetime | None = None
+    latency_ms: int = 0
+
+
+class ReviewEvaluationSummaryResponse(BaseModel):
+    id: int
+    status: str = "completed"
+    evaluator_version: str = "review_eval_v1"
+    include_llm_judge: bool = False
+    summary: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    created_at: datetime | None = None
+
+
+class ReviewHumanFeedbackRequest(BaseModel):
+    evaluation_run_id: int | None = None
+    rating_overall: int | None = None
+    rating_structure: int | None = None
+    rating_evidence: int | None = None
+    rating_writing: int | None = None
+    rating_citation_quality: int | None = None
+    accepted: bool | None = None
+    edited: bool = False
+    feedback_text: str = ""
+    edited_review: str = ""
+    issue_tags: list[str] = Field(default_factory=list)
+
+
+class ReviewHumanFeedbackResponse(BaseModel):
+    id: int
+    review_run_id: int
+    evaluation_run_id: int | None = None
+    rating_overall: int | None = None
+    rating_structure: int | None = None
+    rating_evidence: int | None = None
+    rating_writing: int | None = None
+    rating_citation_quality: int | None = None
+    accepted: bool | None = None
+    edited: bool = False
+    feedback_text: str = ""
+    edited_review: str = ""
+    issue_tags: list[str] = Field(default_factory=list)
+    created_at: datetime | None = None
+
+
 class LiteratureReviewV2Request(BaseModel):
     topic_id: int
     mode: str = "evidence_first"
@@ -500,6 +567,7 @@ class ReviewRunDetailResponse(BaseModel):
     evidence: list[ReviewEvidenceResponse] = Field(default_factory=list)
     sections: list[ReviewSectionDraftResponse] = Field(default_factory=list)
     traces: list[ReviewLLMTraceResponse] = Field(default_factory=list)
+    latest_evaluation: ReviewEvaluationSummaryResponse | None = None
     created_at: datetime | None = None
     finished_at: datetime | None = None
     latency_ms: int = 0

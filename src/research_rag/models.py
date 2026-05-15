@@ -529,6 +529,78 @@ class ReviewExpansionCandidate(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
 
+class ReviewEvaluationRun(Base):
+    __tablename__ = "review_evaluation_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+
+    evaluator_version: Mapped[str] = mapped_column(String(64), default="review_eval_v1")
+    include_llm_judge: Mapped[bool] = mapped_column(default=False)
+
+    status: Mapped[str] = mapped_column(String(32), default="completed", index=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+    summary_json: Mapped[str] = mapped_column(Text, default="{}")
+    metrics_json: Mapped[str] = mapped_column(Text, default="{}")
+    judge_json: Mapped[str] = mapped_column(Text, default="{}")
+    warnings_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ReviewMetric(Base):
+    __tablename__ = "review_metrics"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    evaluation_run_id: Mapped[int] = mapped_column(
+        ForeignKey("review_evaluation_runs.id"), index=True
+    )
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+
+    metric_name: Mapped[str] = mapped_column(String(128), index=True)
+    metric_value: Mapped[float] = mapped_column(Float, default=0.0)
+    metric_json: Mapped[str] = mapped_column(Text, default="{}")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class ReviewHumanFeedback(Base):
+    __tablename__ = "review_human_feedback"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id"), index=True)
+    evaluation_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("review_evaluation_runs.id"),
+        nullable=True,
+        index=True,
+    )
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("research_topics.id"), index=True)
+
+    rating_overall: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rating_structure: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rating_evidence: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rating_writing: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rating_citation_quality: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    accepted: Mapped[bool | None] = mapped_column(nullable=True)
+    edited: Mapped[bool] = mapped_column(default=False)
+
+    feedback_text: Mapped[str] = mapped_column(Text, default="")
+    edited_review: Mapped[str] = mapped_column(Text, default="")
+
+    issue_tags_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
 class ReviewSectionDraft(Base):
     __tablename__ = "review_section_drafts"
 

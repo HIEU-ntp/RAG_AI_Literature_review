@@ -519,6 +519,41 @@ def test_expansion_limits_are_enforced(client, monkeypatch):
         db.close()
 
 
+def test_expansion_second_search_round_blocked(client, monkeypatch):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+
+    db = _session()
+    try:
+        user = _create_user(db, "round@example.com")
+        topic = _create_topic(db, user)
+        paper = _create_paper(db)
+        _create_reading_item(db, user, topic, paper)
+        _apply_storm_mocks(monkeypatch, db)
+        review_run_id = _prepare_review_run(client, db, user, topic)
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            client.post(f"/review-runs/{review_run_id}/detect-gaps", json={"max_gaps": 3})
+            first = client.post(
+                f"/review-runs/{review_run_id}/expansion-search",
+                json={"max_queries": 3, "max_candidates_per_query": 5},
+            )
+            assert first.status_code == 200
+            second = client.post(
+                f"/review-runs/{review_run_id}/expansion-search",
+                json={"max_queries": 3, "max_candidates_per_query": 5},
+            )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert second.status_code == 400
+        assert "one round" in second.json()["detail"].lower()
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
 def test_delete_topic_removes_gap_and_expansion_rows(client, monkeypatch):
     from research_rag.api import app
     from research_rag.deps import get_current_user

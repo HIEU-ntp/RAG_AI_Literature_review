@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from ..clients.openai_client import chat_json
 from ..models import ReviewEvidence, ReviewGap, ReviewRun
 from ..settings import settings
+from .review_plan_workflow import get_effective_plan
 from .review_utils import safe_json_dumps, safe_json_loads
 from .search_tracing import log_llm_trace
 
@@ -28,9 +29,12 @@ def detect_review_gaps(
         .all()
     )
 
-    plan = safe_json_loads(review_run.plan_json, {})
+    plan = get_effective_plan(review_run)
     if not isinstance(plan, dict):
         plan = {}
+
+    if not evidence_items:
+        return [], ["No evidence cards on this review run. Prepare a plan before detecting gaps."]
 
     evidence_cards = []
     for ev in evidence_items:

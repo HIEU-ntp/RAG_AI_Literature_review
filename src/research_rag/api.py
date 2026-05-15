@@ -22,11 +22,14 @@ from .models import (
     QueryVariantTrace,
     ReadingListItem,
     ResearchTopic,
+    ReviewEvaluationRun,
     ReviewEvidence,
     ReviewEvidenceCache,
     ReviewExpansionCandidate,
     ReviewExpansionQuery,
     ReviewGap,
+    ReviewHumanFeedback,
+    ReviewMetric,
     ReviewRun,
     ReviewSectionDraft,
     SearchLog,
@@ -69,7 +72,13 @@ from .schemas import (
     ReviewExpansionQueryResponse,
     ReviewExpansionSearchRequest,
     ReviewExpansionSearchResponse,
+    ReviewEvaluationRequest,
+    ReviewEvaluationResponse,
+    ReviewEvaluationSummaryResponse,
     ReviewGapDetectionRequest,
+    ReviewHumanFeedbackRequest,
+    ReviewHumanFeedbackResponse,
+    ReviewMetricResponse,
     ReviewGapDetectionResponse,
     ReviewGapResponse,
     ReviewGenerateFromPlanRequest,
@@ -108,6 +117,9 @@ from .services.review_expansion_search import (
     approve_expansion_candidates,
     search_expansion_candidates,
 )
+from .services.review_evaluation import evaluate_review_run
+from .services.review_feedback import save_review_feedback, serialize_review_feedback
+from .services.review_llm_judge import judge_review_quality
 from .services.review_plan_workflow import approve_review_plan, refresh_plan_after_expansion
 from .services.review_serialization import (
     serialize_llm_trace,
@@ -254,9 +266,53 @@ def _delete_search_run_children(db: Session, search_run_ids: list[int]) -> None:
     )
 
 
+def _serialize_evaluation_response(
+    db: Session, evaluation: ReviewEvaluationRun
+) -> ReviewEvaluationResponse:
+    metric_rows = (
+        db.query(ReviewMetric)
+        .filter(ReviewMetric.evaluation_run_id == evaluation.id)
+        .order_by(ReviewMetric.metric_name.asc())
+        .all()
+    )
+
+    metric_items = [
+        ReviewMetricResponse(
+            metric_name=row.metric_name,
+            metric_value=row.metric_value,
+            metric=safe_json_loads(row.metric_json, {}),
+        )
+        for row in metric_rows
+    ]
+
+    return ReviewEvaluationResponse(
+        id=evaluation.id,
+        review_run_id=evaluation.review_run_id,
+        status=evaluation.status,
+        evaluator_version=evaluation.evaluator_version,
+        include_llm_judge=evaluation.include_llm_judge,
+        summary=safe_json_loads(evaluation.summary_json, {}),
+        metrics=safe_json_loads(evaluation.metrics_json, {}),
+        judge=safe_json_loads(evaluation.judge_json, {}),
+        warnings=safe_json_loads(evaluation.warnings_json, []),
+        metric_items=metric_items,
+        created_at=evaluation.created_at,
+        latency_ms=evaluation.latency_ms,
+    )
+
+
 def _delete_review_run_children(db: Session, review_run_ids: list[int]) -> None:
     if not review_run_ids:
         return
+    db.query(ReviewHumanFeedback).filter(
+        ReviewHumanFeedback.review_run_id.in_(review_run_ids)
+    ).delete(synchronize_session=False)
+    db.query(ReviewMetric).filter(ReviewMetric.review_run_id.in_(review_run_ids)).delete(
+        synchronize_session=False
+    )
+    db.query(ReviewEvaluationRun).filter(
+        ReviewEvaluationRun.review_run_id.in_(review_run_ids)
+    ).delete(synchronize_session=False)
     db.query(ReviewExpansionCandidate).filter(
         ReviewExpansionCandidate.review_run_id.in_(review_run_ids)
     ).delete(synchronize_session=False)
@@ -740,6 +796,39 @@ def cleanup_old_data(
         text(
             """
             DELETE FROM llm_traces
+            WHERE review_run_id IN (
+                SELECT id FROM review_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM review_human_feedback
+            WHERE review_run_id IN (
+                SELECT id FROM review_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM review_metrics
+            WHERE review_run_id IN (
+                SELECT id FROM review_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM review_evaluation_runs
             WHERE review_run_id IN (
                 SELECT id FROM review_runs WHERE user_id != :uid
             )
@@ -2241,6 +2330,21 @@ def expansion_search_review_run(
             detail=f"max_candidates_per_query cannot exceed {settings.review_hard_max_candidates_per_query}",
         )
 
+    if settings.review_max_refinement_rounds <= 1:
+        prior_search = (
+            db.query(ReviewExpansionQuery)
+            .filter(
+                ReviewExpansionQuery.review_run_id == run.id,
+                ReviewExpansionQuery.status.in_(["searched", "failed"]),
+            )
+            .count()
+        )
+        if prior_search > 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Expansion search already completed for this review run (one round only).",
+            )
+
     warnings: list[str] = []
     try:
         queries = generate_expansion_queries(
@@ -2389,6 +2493,8 @@ def refresh_review_run_plan(
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Plan refresh failed: {str(exc)[:500]}")
 
+    db.refresh(run)
+
     gaps = (
         db.query(ReviewGap)
         .filter(ReviewGap.review_run_id == run.id)
@@ -2403,6 +2509,120 @@ def refresh_review_run_plan(
         evidence_count=run.evidence_count,
         warnings=[],
     )
+
+
+@app.post("/review-runs/{review_run_id}/evaluate", response_model=ReviewEvaluationResponse)
+def evaluate_review_run_endpoint(
+    review_run_id: int,
+    payload: ReviewEvaluationRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewEvaluationResponse:
+    run = _get_review_run_for_user(db, review_run_id=review_run_id, user_id=current_user.id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    if run.status != "completed" or not (run.final_review or "").strip():
+        raise HTTPException(status_code=400, detail="Only completed review runs can be evaluated")
+
+    if not payload.force:
+        existing = (
+            db.query(ReviewEvaluationRun)
+            .filter(ReviewEvaluationRun.review_run_id == run.id)
+            .order_by(ReviewEvaluationRun.created_at.desc())
+            .first()
+        )
+        if existing:
+            return _serialize_evaluation_response(db, existing)
+
+    judge_result = None
+    include_judge = bool(payload.include_llm_judge and settings.review_enable_llm_judge)
+    if include_judge:
+        try:
+            judge_result = judge_review_quality(db, review_run=run)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"LLM judge failed: {str(exc)[:500]}")
+
+    try:
+        evaluation = evaluate_review_run(
+            db,
+            review_run=run,
+            include_llm_judge=include_judge,
+            judge_result=judge_result,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Evaluation failed: {str(exc)[:500]}")
+
+    return _serialize_evaluation_response(db, evaluation)
+
+
+@app.get("/review-runs/{review_run_id}/evaluation", response_model=ReviewEvaluationResponse)
+def get_review_run_evaluation(
+    review_run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewEvaluationResponse:
+    run = _get_review_run_for_user(db, review_run_id=review_run_id, user_id=current_user.id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    evaluation = (
+        db.query(ReviewEvaluationRun)
+        .filter(ReviewEvaluationRun.review_run_id == run.id)
+        .order_by(ReviewEvaluationRun.created_at.desc())
+        .first()
+    )
+    if not evaluation:
+        raise HTTPException(status_code=404, detail="Evaluation not found")
+
+    return _serialize_evaluation_response(db, evaluation)
+
+
+@app.post("/review-runs/{review_run_id}/feedback", response_model=ReviewHumanFeedbackResponse)
+def save_review_feedback_endpoint(
+    review_run_id: int,
+    payload: ReviewHumanFeedbackRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewHumanFeedbackResponse:
+    run = _get_review_run_for_user(db, review_run_id=review_run_id, user_id=current_user.id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    if payload.evaluation_run_id:
+        evaluation = (
+            db.query(ReviewEvaluationRun)
+            .filter(
+                ReviewEvaluationRun.id == payload.evaluation_run_id,
+                ReviewEvaluationRun.review_run_id == run.id,
+                ReviewEvaluationRun.user_id == current_user.id,
+            )
+            .first()
+        )
+        if not evaluation:
+            raise HTTPException(status_code=404, detail="Evaluation not found")
+
+    try:
+        feedback = save_review_feedback(
+            db,
+            review_run=run,
+            user_id=current_user.id,
+            evaluation_run_id=payload.evaluation_run_id,
+            rating_overall=payload.rating_overall,
+            rating_structure=payload.rating_structure,
+            rating_evidence=payload.rating_evidence,
+            rating_writing=payload.rating_writing,
+            rating_citation_quality=payload.rating_citation_quality,
+            accepted=payload.accepted,
+            edited=payload.edited,
+            feedback_text=payload.feedback_text,
+            edited_review=payload.edited_review,
+            issue_tags=payload.issue_tags,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return ReviewHumanFeedbackResponse(**serialize_review_feedback(feedback))
 
 
 @app.get("/review-runs", response_model=ReviewRunListResponse)
@@ -2466,7 +2686,18 @@ def get_review_run(
             .all()
         )
 
-    return ReviewRunDetailResponse(**serialize_review_run_detail(run, traces=trace_rows))
+    latest_evaluation = (
+        db.query(ReviewEvaluationRun)
+        .filter(ReviewEvaluationRun.review_run_id == run.id)
+        .order_by(ReviewEvaluationRun.created_at.desc())
+        .first()
+    )
+
+    return ReviewRunDetailResponse(
+        **serialize_review_run_detail(
+            run, traces=trace_rows, latest_evaluation=latest_evaluation
+        )
+    )
 
 
 @app.get("/review-runs/{review_run_id}/traces", response_model=list[ReviewLLMTraceResponse])

@@ -4,6 +4,7 @@ from typing import Any
 
 from ..models import (
     LLMTrace,
+    ReviewEvaluationRun,
     ReviewEvidence,
     ReviewExpansionCandidate,
     ReviewExpansionQuery,
@@ -184,9 +185,30 @@ def serialize_review_run_summary(run: ReviewRun) -> dict[str, Any]:
     }
 
 
+def serialize_evaluation_summary(evaluation: ReviewEvaluationRun | None) -> dict[str, Any] | None:
+    if not evaluation:
+        return None
+    summary = safe_json_loads(evaluation.summary_json, {})
+    if not isinstance(summary, dict):
+        summary = {}
+    warnings = safe_json_loads(evaluation.warnings_json, [])
+    if not isinstance(warnings, list):
+        warnings = []
+    return {
+        "id": evaluation.id,
+        "status": evaluation.status,
+        "evaluator_version": evaluation.evaluator_version,
+        "include_llm_judge": evaluation.include_llm_judge,
+        "summary": summary,
+        "warnings": [str(w) for w in warnings],
+        "created_at": evaluation.created_at,
+    }
+
+
 def serialize_review_run_detail(
     run: ReviewRun,
     traces: list[LLMTrace] | None = None,
+    latest_evaluation: ReviewEvaluationRun | None = None,
 ) -> dict[str, Any]:
     topic = run.topic
     trace_payload = [serialize_llm_trace(t) for t in traces] if traces is not None else []
@@ -246,6 +268,7 @@ def serialize_review_run_detail(
         "evidence": [serialize_review_evidence(ev) for ev in evidence_items],
         "sections": [serialize_review_section(s) for s in section_items],
         "traces": trace_payload,
+        "latest_evaluation": serialize_evaluation_summary(latest_evaluation),
         "created_at": run.created_at,
         "finished_at": run.finished_at,
         "latency_ms": run.latency_ms,

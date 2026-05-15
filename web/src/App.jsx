@@ -189,6 +189,19 @@ export default function App() {
   const [isSearchingExpansion, setIsSearchingExpansion] = useState(false);
   const [isApprovingExpansion, setIsApprovingExpansion] = useState(false);
   const [isRefreshingPlanAfterExpansion, setIsRefreshingPlanAfterExpansion] = useState(false);
+  const [selectedReviewEvaluation, setSelectedReviewEvaluation] = useState(null);
+  const [isEvaluatingReview, setIsEvaluatingReview] = useState(false);
+  const [reviewFeedback, setReviewFeedback] = useState({
+    rating_overall: 4,
+    rating_structure: 4,
+    rating_evidence: 4,
+    rating_writing: 4,
+    rating_citation_quality: 4,
+    accepted: null,
+    edited: false,
+    feedback_text: "",
+    issue_tags: [],
+  });
   const [reviewBudget, setReviewBudget] = useState({
     max_papers: 20,
     max_sections: 5,
@@ -572,14 +585,87 @@ export default function App() {
     }
   }
 
+  function activeReviewRunId() {
+    return reviewRunDetail?.id || reviewMeta?.reviewRunId || 0;
+  }
+
+  async function evaluateSelectedReviewRun(includeLlmJudge = false) {
+    const runId = activeReviewRunId();
+    if (!token || !runId) return;
+    setIsEvaluatingReview(true);
+    try {
+      const data = await api(`/review-runs/${runId}/evaluate`, "POST", token, {
+        include_llm_judge: includeLlmJudge,
+        force: false,
+      });
+      setSelectedReviewEvaluation(data);
+      setNoticeWithToast("Review evaluation complete.");
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setIsEvaluatingReview(false);
+    }
+  }
+
+  async function loadReviewEvaluation() {
+    const runId = activeReviewRunId();
+    if (!token || !runId) return;
+    try {
+      const data = await api(`/review-runs/${runId}/evaluation`, "GET", token);
+      setSelectedReviewEvaluation(data);
+    } catch (e) {
+      if (!String(e.message || "").includes("404")) {
+        setErrorWithToast(e.message);
+      }
+    }
+  }
+
+  async function submitReviewFeedback() {
+    const runId = activeReviewRunId();
+    if (!token || !runId) return;
+    try {
+      await api(`/review-runs/${runId}/feedback`, "POST", token, {
+        ...reviewFeedback,
+        evaluation_run_id: selectedReviewEvaluation?.id || null,
+      });
+      setNoticeWithToast("Feedback submitted.");
+    } catch (e) {
+      setErrorWithToast(e.message);
+    }
+  }
+
   async function openReviewRun(reviewRunId) {
     if (!token) return;
     setIsLoadingReviewRunDetail(true);
+    setSelectedReviewEvaluation(null);
     try {
       const data = await api(`/review-runs/${reviewRunId}`, "GET", token, null, {
         include_traces: "true",
       });
       setReviewRunDetail(data);
+      if (data.latest_evaluation) {
+        setSelectedReviewEvaluation({
+          id: data.latest_evaluation.id,
+          review_run_id: data.id,
+          status: data.latest_evaluation.status,
+          evaluator_version: data.latest_evaluation.evaluator_version,
+          include_llm_judge: data.latest_evaluation.include_llm_judge,
+          summary: data.latest_evaluation.summary || {},
+          metrics: {},
+          judge: {},
+          warnings: data.latest_evaluation.warnings || [],
+          metric_items: [],
+        });
+      } else if (data.status === "completed") {
+        try {
+          const evalData = await api(`/review-runs/${reviewRunId}/evaluation`, "GET", token);
+          setSelectedReviewEvaluation(evalData);
+        } catch (evalErr) {
+          if (!String(evalErr.message || "").includes("404")) {
+            setErrorWithToast(evalErr.message);
+          }
+        }
+      }
       if (
         (data.status === "planned" || data.status === "plan_approved") &&
         data.plan_status !== "completed"
@@ -2629,6 +2715,133 @@ onClick={() => setSelectedTopicId(topic.id)}
                           {typeof reviewRunDetail.cost?.estimated_cost_usd === "number" && (
                             <div style={{ marginTop: "0.35rem", fontSize: "0.82rem" }}>
                               <strong>Estimated cost (USD)</strong>: {Number(reviewRunDetail.cost.estimated_cost_usd).toFixed(6)}
+                            </div>
+                          )}
+                          {reviewRunDetail.status === "completed" && (
+                            <div
+                              style={{
+                                marginTop: "0.65rem",
+                                paddingTop: "0.55rem",
+                                borderTop: "1px solid #e8eeee",
+                              }}
+                            >
+                              <p className="panel-kicker" style={{ marginBottom: "0.35rem" }}>
+                                Review quality
+                              </p>
+                              <div className="button-row" style={{ flexWrap: "wrap" }}>
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-small"
+                                  onClick={() => evaluateSelectedReviewRun(false)}
+                                  disabled={isEvaluatingReview}
+                                >
+                                  {isEvaluatingReview ? "Evaluating…" : "Run free evaluation"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-small"
+                                  onClick={() => evaluateSelectedReviewRun(true)}
+                                  disabled={isEvaluatingReview}
+                                >
+                                  Run optional LLM judge
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-small"
+                                  onClick={loadReviewEvaluation}
+                                >
+                                  Reload evaluation
+                                </button>
+                              </div>
+                              {selectedReviewEvaluation && (
+                                <>
+                                  <div style={{ fontSize: "0.82rem", marginTop: "0.4rem" }}>
+                                    <strong>Overall score</strong>:{" "}
+                                    {typeof selectedReviewEvaluation.summary?.overall_quality_score ===
+                                    "number"
+                                      ? selectedReviewEvaluation.summary.overall_quality_score.toFixed(3)
+                                      : "—"}{" "}
+                                    · <strong>Recommendation</strong>:{" "}
+                                    {selectedReviewEvaluation.summary?.recommendation || "—"}
+                                  </div>
+                                  {(selectedReviewEvaluation.warnings || []).length > 0 && (
+                                    <ul style={{ fontSize: "0.78rem", margin: "0.35rem 0 0 1rem" }}>
+                                      {selectedReviewEvaluation.warnings.map((w, i) => (
+                                        <li key={i}>{w}</li>
+                                      ))}
+                                    </ul>
+                                  )}
+                                  <details style={{ fontSize: "0.76rem", marginTop: "0.35rem" }}>
+                                    <summary>Metrics detail</summary>
+                                    <pre style={{ maxHeight: "160px", overflow: "auto", fontSize: "0.72rem" }}>
+                                      {JSON.stringify(selectedReviewEvaluation.metrics, null, 2)}
+                                    </pre>
+                                  </details>
+                                </>
+                              )}
+                              <div style={{ marginTop: "0.5rem", fontSize: "0.8rem" }}>
+                                <strong>Human feedback</strong>
+                              </div>
+                              <label style={{ display: "block", fontSize: "0.78rem", marginTop: "0.3rem" }}>
+                                Overall rating (1–5)
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max="5"
+                                  className="field"
+                                  style={{ width: "4rem", marginLeft: "0.35rem" }}
+                                  value={reviewFeedback.rating_overall}
+                                  onChange={(e) =>
+                                    setReviewFeedback({
+                                      ...reviewFeedback,
+                                      rating_overall: Number(e.target.value),
+                                    })
+                                  }
+                                />
+                              </label>
+                              <label
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "0.35rem",
+                                  fontSize: "0.78rem",
+                                  marginTop: "0.25rem",
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={reviewFeedback.accepted === true}
+                                  onChange={(e) =>
+                                    setReviewFeedback({
+                                      ...reviewFeedback,
+                                      accepted: e.target.checked ? true : null,
+                                    })
+                                  }
+                                />
+                                Accept review
+                              </label>
+                              <textarea
+                                className="field"
+                                style={{
+                                  width: "100%",
+                                  marginTop: "0.3rem",
+                                  minHeight: "52px",
+                                  fontSize: "0.78rem",
+                                }}
+                                value={reviewFeedback.feedback_text}
+                                onChange={(e) =>
+                                  setReviewFeedback({ ...reviewFeedback, feedback_text: e.target.value })
+                                }
+                                placeholder="What should be improved?"
+                              />
+                              <button
+                                type="button"
+                                className="button button-secondary button-small"
+                                style={{ marginTop: "0.35rem" }}
+                                onClick={submitReviewFeedback}
+                              >
+                                Submit feedback
+                              </button>
                             </div>
                           )}
                           <pre
