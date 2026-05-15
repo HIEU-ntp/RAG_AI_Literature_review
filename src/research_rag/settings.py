@@ -43,6 +43,20 @@ class Settings(BaseSettings):
     review_max_estimated_cost_usd: float = 0.10
     review_warn_estimated_cost_usd: float = 0.03
 
+    review_enable_gap_detection: bool = True
+    review_default_max_gaps: int = 5
+    review_hard_max_gaps: int = 8
+    review_default_max_expansion_queries: int = 3
+    review_hard_max_expansion_queries: int = 5
+    review_default_max_candidates_per_query: int = 5
+    review_hard_max_candidates_per_query: int = 10
+    review_default_max_approved_extra_papers: int = 5
+    review_hard_max_approved_extra_papers: int = 10
+    review_max_refinement_rounds: int = 1
+    review_expansion_min_gap_severity: float = 0.45
+    review_expansion_default_search_mode: str = "llm_text"
+    review_expansion_auto_save_approved_papers: bool = True
+
     semantic_scholar_api_key: str = ""
     semantic_scholar_url: str = "https://api.semanticscholar.org/graph/v1"
     arxiv_url: str = "https://export.arxiv.org/api/query"

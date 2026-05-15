@@ -327,6 +327,47 @@ def test_metadata_only_tier_avoids_llm_extraction(client, monkeypatch):
         db.close()
 
 
+def test_no_papers_after_tier_filter_returns_empty(client, monkeypatch):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+
+    _apply_llm_mocks(monkeypatch)
+
+    db = _session()
+    try:
+        user = _create_user(db, "skip@example.com")
+        topic = _create_topic(db, user)
+        paper = _create_paper(db)
+        _create_reading_item(db, user, topic, paper, relevance_score=0.1)
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            response = client.post(
+                "/review-plan",
+                json={
+                    "topic_id": topic.id,
+                    "mode": "evidence_first",
+                    "budget": {
+                        "include_metadata_only": False,
+                        "full_extraction_threshold": 0.75,
+                        "short_extraction_threshold": 0.45,
+                    },
+                    "retrieval": {"chunk_k_per_paper": 1},
+                },
+            )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["review_run_id"] == 0
+        assert data["evidence_count"] == 0
+        assert any("tier filters" in w.lower() for w in data.get("warnings", []))
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
 def test_review_cost_limit_blocks_large_review(client, monkeypatch):
     from research_rag.api import app
     from research_rag.deps import get_current_user

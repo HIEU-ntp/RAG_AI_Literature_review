@@ -93,6 +93,29 @@ def prepare_evidence_first_review_plan(
         }
 
     selected_items = select_items_for_review(items=items, budget=budget)
+
+    if not selected_items:
+        return {
+            "review_run_id": 0,
+            "topic_id": topic_id,
+            "topic_title": topic.title,
+            "status": "empty",
+            "plan_status": "empty",
+            "paper_count": 0,
+            "evidence_count": 0,
+            "plan": {},
+            "warnings": [
+                "No papers qualified for review after applying budget tier filters. "
+                "Lower extraction thresholds or enable metadata-only inclusion."
+            ],
+            "evidence": [],
+            "metrics": {},
+            "cached_evidence_count": 0,
+            "budget": budget_dict,
+            "cache": {},
+            "cost": {"pre_run_estimate": {}, "actual": {}},
+        }
+
     cost_estimate = estimate_review_cost_before_generation(
         selected_items=selected_items,
         max_sections=budget.max_sections,
