@@ -30,6 +30,19 @@ class Settings(BaseSettings):
     openai_review_model: str = "gpt-4o-mini"
     openai_review_temperature: float = 0.2
 
+    review_default_max_papers: int = 20
+    review_hard_max_papers: int = 50
+    review_default_max_sections: int = 5
+    review_hard_max_sections: int = 6
+    review_default_chunk_k_per_paper: int = 3
+    review_hard_chunk_k_per_paper: int = 5
+    review_full_extraction_threshold: float = 0.75
+    review_short_extraction_threshold: float = 0.45
+    review_enable_evidence_cache: bool = True
+    review_cache_prompt_version: str = "evidence_card_v2"
+    review_max_estimated_cost_usd: float = 0.10
+    review_warn_estimated_cost_usd: float = 0.03
+
     semantic_scholar_api_key: str = ""
     semantic_scholar_url: str = "https://api.semanticscholar.org/graph/v1"
     arxiv_url: str = "https://export.arxiv.org/api/query"
