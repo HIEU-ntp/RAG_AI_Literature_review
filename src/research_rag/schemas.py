@@ -215,6 +215,19 @@ class ReviewRetrievalConfig(BaseModel):
     use_abstract_fallback: bool = True
 
 
+class ReviewBudgetConfig(BaseModel):
+    max_papers: int | None = None
+    max_sections: int | None = None
+    chunk_k_per_paper: int | None = None
+    full_extraction_threshold: float | None = None
+    short_extraction_threshold: float | None = None
+    enable_cache: bool = True
+    force_refresh_evidence: bool = False
+    include_metadata_only: bool = True
+    enforce_cost_limit: bool = True
+    max_estimated_cost_usd: float | None = None
+
+
 class ReviewPlanSection(BaseModel):
     title: str
     purpose: str = ""
@@ -228,6 +241,7 @@ class ReviewPlanPrepareRequest(BaseModel):
     max_papers: int | None = None
     max_sections: int = Field(default=5)
     retrieval: ReviewRetrievalConfig = Field(default_factory=ReviewRetrievalConfig)
+    budget: ReviewBudgetConfig = Field(default_factory=ReviewBudgetConfig)
 
 
 class ReviewPlanPrepareResponse(BaseModel):
@@ -243,6 +257,9 @@ class ReviewPlanPrepareResponse(BaseModel):
     evidence: list[ReviewEvidenceResponse] = Field(default_factory=list)
     metrics: dict[str, Any] = Field(default_factory=dict)
     cached_evidence_count: int = 0
+    budget: dict[str, Any] = Field(default_factory=dict)
+    cache: dict[str, Any] = Field(default_factory=dict)
+    cost: dict[str, Any] = Field(default_factory=dict)
 
 
 class ReviewPlanApprovalRequest(BaseModel):
@@ -270,6 +287,7 @@ class LiteratureReviewV2Request(BaseModel):
     max_sections: int = Field(default=5)
     save_to_topic: bool = True
     retrieval: ReviewRetrievalConfig = Field(default_factory=ReviewRetrievalConfig)
+    budget: ReviewBudgetConfig = Field(default_factory=ReviewBudgetConfig)
 
 
 class ReviewEvidenceResponse(BaseModel):
@@ -328,6 +346,8 @@ class ReviewRunSummaryResponse(BaseModel):
     latency_ms: int = 0
     metrics: dict[str, Any] = Field(default_factory=dict)
     cost: dict[str, Any] = Field(default_factory=dict)
+    budget: dict[str, Any] = Field(default_factory=dict)
+    cache: dict[str, Any] = Field(default_factory=dict)
     review_preview: str = ""
 
 
@@ -353,6 +373,9 @@ class LiteratureReviewV2Response(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     cached_evidence_count: int = 0
     sections: list[ReviewSectionDraftResponse] = Field(default_factory=list)
+    budget: dict[str, Any] = Field(default_factory=dict)
+    cache: dict[str, Any] = Field(default_factory=dict)
+    cost: dict[str, Any] = Field(default_factory=dict)
 
 
 class ReviewRunDetailResponse(BaseModel):
@@ -376,6 +399,9 @@ class ReviewRunDetailResponse(BaseModel):
     metrics: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     cost: dict[str, Any] = Field(default_factory=dict)
+    budget: dict[str, Any] = Field(default_factory=dict)
+    cache: dict[str, Any] = Field(default_factory=dict)
+    request: dict[str, Any] = Field(default_factory=dict)
     evidence: list[ReviewEvidenceResponse] = Field(default_factory=list)
     sections: list[ReviewSectionDraftResponse] = Field(default_factory=list)
     traces: list[ReviewLLMTraceResponse] = Field(default_factory=list)
