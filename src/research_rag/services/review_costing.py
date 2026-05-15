@@ -88,3 +88,24 @@ def aggregate_review_run_cost(db: Session, *, review_run_id: int) -> dict:
         "stages": stages,
         "pricing_note": "Estimated from configured per-1M-token prices; actual billing may differ.",
     }
+
+
+def build_cache_summary(
+    *,
+    evidence_count: int,
+    cached_evidence_count: int,
+    metadata_only_count: int = 0,
+    short_count: int = 0,
+    full_count: int = 0,
+) -> dict:
+    return {
+        "evidence_count": evidence_count,
+        "cached_evidence_count": cached_evidence_count,
+        "new_evidence_count": max(0, evidence_count - cached_evidence_count),
+        "cache_hit_rate": cached_evidence_count / evidence_count if evidence_count else 0.0,
+        "tier_counts": {
+            "full": full_count,
+            "short": short_count,
+            "metadata_only": metadata_only_count,
+        },
+    }
