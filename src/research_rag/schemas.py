@@ -73,7 +73,7 @@ class AnnotationKeywordsResponse(BaseModel):
 
 class SearchRequest(BaseModel):
     topic_id: int
-    query: str = Field(min_length=1)
+    query: str | None = Field(default=None)
     top_k: int = Field(default=10, ge=1, le=50)
     search_mode: SearchMode = Field(default="simple_live")
     use_personalization: bool = Field(default=True, description="Whether to apply user profile personalization")
@@ -90,13 +90,21 @@ class SearchRequest(BaseModel):
         description="Client-approved QueryPlan JSON; skips LLM replanning when set",
     )
 
-    @field_validator("query")
-    @classmethod
-    def query_not_blank(cls, v: str) -> str:
-        s = (v or "").strip()
-        if not s:
-            raise ValueError("Query cannot be blank.")
-        return s
+    @model_validator(mode="after")
+    def validate_query_by_search_mode(self):
+        q = (self.query or "").strip()
+
+        if self.search_mode == "paper_aware":
+            if not self.paper_context_id:
+                raise ValueError("paper_context_id is required for paper_aware mode.")
+            self.query = q or None
+            return self
+
+        if not q:
+            raise ValueError("Query cannot be blank unless search_mode='paper_aware'.")
+
+        self.query = q
+        return self
 
     @field_validator("search_mode", mode="before")
     @classmethod
@@ -649,20 +657,28 @@ class QueryPlan(BaseModel):
 
 class QueryPlanRequest(BaseModel):
     topic_id: int
-    original_query: str = Field(min_length=1)
+    original_query: str | None = Field(default=None)
     search_mode: SearchMode = Field(default="llm_text")
     paper_context_id: int | None = None
     clarifying_answers: dict[str, Any] = Field(default_factory=dict)
     relation_types: list[RelationType] = Field(default_factory=list)
     max_query_variants: int = Field(default=8, ge=1, le=15)
 
-    @field_validator("original_query")
-    @classmethod
-    def strip_original_query(cls, v: str) -> str:
-        s = (v or "").strip()
-        if not s:
-            raise ValueError("original_query cannot be blank.")
-        return s
+    @model_validator(mode="after")
+    def validate_original_query_by_search_mode(self):
+        q = (self.original_query or "").strip()
+
+        if self.search_mode == "paper_aware":
+            if not self.paper_context_id:
+                raise ValueError("paper_context_id is required for paper_aware mode.")
+            self.original_query = q or None
+            return self
+
+        if not q:
+            raise ValueError("original_query cannot be blank unless search_mode='paper_aware'.")
+
+        self.original_query = q
+        return self
 
 
 class QueryPlanResponse(BaseModel):
