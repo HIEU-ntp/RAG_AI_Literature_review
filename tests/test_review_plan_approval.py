@@ -428,6 +428,46 @@ def test_approve_review_plan_normalizes_invalid_evidence_ids(client, monkeypatch
         db.close()
 
 
+def test_generate_without_approved_plan_returns_400(client, monkeypatch):
+    from research_rag.api import app
+    from research_rag.deps import get_current_user
+
+    _apply_llm_mocks(monkeypatch)
+
+    db = _session()
+    try:
+        user = _create_user(db, "nogappr@example.com")
+        topic = _create_topic(db, user)
+        paper = _create_paper(db)
+        _create_reading_item(db, user, topic, paper)
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            pr = client.post(
+                "/review-plan",
+                json={
+                    "topic_id": topic.id,
+                    "mode": "evidence_first",
+                    "max_sections": 2,
+                    "retrieval": {"chunk_k_per_paper": 1},
+                },
+            )
+            review_run_id = pr.json()["review_run_id"]
+
+            response = client.post(
+                f"/review-runs/{review_run_id}/generate",
+                json={"save_to_topic": True, "force": False},
+            )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 400
+        assert "approve" in response.json()["detail"].lower()
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
 def test_other_user_cannot_approve_or_generate_review_run(client, monkeypatch):
     from research_rag.api import app
     from research_rag.deps import get_current_user
