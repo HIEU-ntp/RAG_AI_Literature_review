@@ -181,6 +181,14 @@ export default function App() {
   const [isApprovingReviewPlan, setIsApprovingReviewPlan] = useState(false);
   const [isGeneratingApprovedReview, setIsGeneratingApprovedReview] = useState(false);
   const [reviewPlanWarnings, setReviewPlanWarnings] = useState([]);
+  const [reviewGaps, setReviewGaps] = useState([]);
+  const [expansionQueries, setExpansionQueries] = useState([]);
+  const [expansionCandidates, setExpansionCandidates] = useState([]);
+  const [selectedExpansionCandidateIds, setSelectedExpansionCandidateIds] = useState([]);
+  const [isDetectingReviewGaps, setIsDetectingReviewGaps] = useState(false);
+  const [isSearchingExpansion, setIsSearchingExpansion] = useState(false);
+  const [isApprovingExpansion, setIsApprovingExpansion] = useState(false);
+  const [isRefreshingPlanAfterExpansion, setIsRefreshingPlanAfterExpansion] = useState(false);
   const [reviewBudget, setReviewBudget] = useState({
     max_papers: 20,
     max_sections: 5,
@@ -718,6 +726,136 @@ export default function App() {
     }
   }
 
+  function toggleExpansionCandidate(id, checked) {
+    setSelectedExpansionCandidateIds((prev) => {
+      if (checked) {
+        return prev.includes(id) ? prev : [...prev, id];
+      }
+      return prev.filter((x) => x !== id);
+    });
+  }
+
+  async function detectReviewGaps() {
+    if (!token || !preparedReviewPlan?.review_run_id) return;
+    setIsDetectingReviewGaps(true);
+    try {
+      const data = await api(
+        `/review-runs/${preparedReviewPlan.review_run_id}/detect-gaps`,
+        "POST",
+        token,
+        { max_gaps: 5 }
+      );
+      setReviewGaps(data.gaps || []);
+      setNoticeWithToast(`Detected ${(data.gaps || []).length} gap(s).`);
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setIsDetectingReviewGaps(false);
+    }
+  }
+
+  async function searchExpansionEvidence() {
+    if (!token || !preparedReviewPlan?.review_run_id) return;
+    setIsSearchingExpansion(true);
+    try {
+      const data = await api(
+        `/review-runs/${preparedReviewPlan.review_run_id}/expansion-search`,
+        "POST",
+        token,
+        { max_queries: 3, max_candidates_per_query: 5 }
+      );
+      setExpansionQueries(data.queries || []);
+      setExpansionCandidates(data.candidates || []);
+      setSelectedExpansionCandidateIds([]);
+      setNoticeWithToast(
+        `Expansion search: ${(data.queries || []).length} queries, ${(data.candidates || []).length} candidates.`
+      );
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setIsSearchingExpansion(false);
+    }
+  }
+
+  async function approveSelectedExpansionCandidates() {
+    if (!token || !preparedReviewPlan?.review_run_id) return;
+    if (!selectedExpansionCandidateIds.length) {
+      setErrorWithToast("Select at least one expansion candidate.");
+      return;
+    }
+    setIsApprovingExpansion(true);
+    try {
+      const data = await api(
+        `/review-runs/${preparedReviewPlan.review_run_id}/expansion-approve`,
+        "POST",
+        token,
+        {
+          candidate_ids: selectedExpansionCandidateIds,
+          max_approved_extra_papers: 5,
+          add_to_reading_list: true,
+          extract_evidence: true,
+        }
+      );
+      setSelectedExpansionCandidateIds([]);
+      if (data.candidates?.length) {
+        setExpansionCandidates((prev) => {
+          const byId = new Map(prev.map((c) => [c.id, c]));
+          for (const c of data.candidates) {
+            byId.set(c.id, c);
+          }
+          return [...byId.values()];
+        });
+      }
+      setPreparedReviewPlan((prev) =>
+        prev ? { ...prev, evidence_count: (prev.evidence_count || 0) + (data.evidence_created_count || 0) } : prev
+      );
+      await loadReviewRuns();
+      setNoticeWithToast(
+        `Approved ${data.approved_count || 0} paper(s); ${data.evidence_created_count || 0} evidence card(s) added.`
+      );
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setIsApprovingExpansion(false);
+    }
+  }
+
+  async function refreshPlanAfterExpansion() {
+    if (!token || !preparedReviewPlan?.review_run_id) return;
+    setIsRefreshingPlanAfterExpansion(true);
+    try {
+      const data = await api(
+        `/review-runs/${preparedReviewPlan.review_run_id}/refresh-plan`,
+        "POST",
+        token,
+        { max_sections: reviewBudget.max_sections || 5, replace_existing_plan: true }
+      );
+      const pl = data.plan && typeof data.plan === "object" ? data.plan : {};
+      setEditableReviewPlan({
+        sections: Array.isArray(pl.sections) ? pl.sections.map((s) => ({ ...s })) : [],
+        warnings: Array.isArray(pl.warnings) ? [...pl.warnings] : [],
+        must_not_claim: Array.isArray(pl.must_not_claim) ? [...pl.must_not_claim] : [],
+      });
+      setPreparedReviewPlan((prev) =>
+        prev
+          ? {
+              ...prev,
+              plan: pl,
+              plan_status: "needs_user_review",
+              status: "planned",
+              evidence_count: data.evidence_count ?? prev.evidence_count,
+            }
+          : null
+      );
+      setReviewGaps(data.gaps || reviewGaps);
+      setNoticeWithToast("Plan refreshed after expansion. Re-approve before generation.");
+    } catch (e) {
+      setErrorWithToast(e.message);
+    } finally {
+      setIsRefreshingPlanAfterExpansion(false);
+    }
+  }
+
   async function generateApprovedReview() {
     if (!token || !preparedReviewPlan?.review_run_id) return;
     setIsGeneratingApprovedReview(true);
@@ -741,6 +879,11 @@ export default function App() {
         status: data.status,
         cachedEvidenceCount: data.cached_evidence_count,
         metrics,
+      });
+      setLastReviewCostInfo({
+        budget: data.budget,
+        cache: data.cache,
+        cost: data.cost,
       });
       await refreshTopics();
       await loadReviewRuns();
@@ -2104,6 +2247,32 @@ onClick={() => setSelectedTopicId(topic.id)}
                         />
                         Force refresh evidence
                       </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                        <input
+                          type="checkbox"
+                          checked={reviewBudget.include_metadata_only}
+                          onChange={(e) =>
+                            setReviewBudget({
+                              ...reviewBudget,
+                              include_metadata_only: e.target.checked,
+                            })
+                          }
+                        />
+                        Include metadata-only papers
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                        <input
+                          type="checkbox"
+                          checked={reviewBudget.enforce_cost_limit}
+                          onChange={(e) =>
+                            setReviewBudget({
+                              ...reviewBudget,
+                              enforce_cost_limit: e.target.checked,
+                            })
+                          }
+                        />
+                        Enforce cost limit
+                      </label>
                     </div>
                     {lastReviewCostInfo && (
                       <details style={{ fontSize: "0.78rem", marginBottom: "0.65rem" }}>
@@ -2154,6 +2323,123 @@ onClick={() => setSelectedTopicId(topic.id)}
                           <li key={i}>{w}</li>
                         ))}
                       </ul>
+                    )}
+                    {preparedReviewPlan?.review_run_id > 0 && (
+                      <div
+                        style={{
+                          marginTop: "0.75rem",
+                          paddingTop: "0.65rem",
+                          borderTop: "1px solid #e8eeee",
+                        }}
+                      >
+                        <p className="panel-kicker" style={{ marginBottom: "0.4rem" }}>
+                          STORM-lite expansion (one round)
+                        </p>
+                        <div className="button-row" style={{ flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            onClick={detectReviewGaps}
+                            disabled={isDetectingReviewGaps}
+                          >
+                            {isDetectingReviewGaps ? "Detecting…" : "Detect gaps"}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            onClick={searchExpansionEvidence}
+                            disabled={isSearchingExpansion}
+                          >
+                            {isSearchingExpansion ? "Searching…" : "Search missing evidence"}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            onClick={approveSelectedExpansionCandidates}
+                            disabled={
+                              isApprovingExpansion || selectedExpansionCandidateIds.length === 0
+                            }
+                          >
+                            {isApprovingExpansion ? "Approving…" : "Approve selected papers"}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            onClick={refreshPlanAfterExpansion}
+                            disabled={isRefreshingPlanAfterExpansion}
+                          >
+                            {isRefreshingPlanAfterExpansion ? "Refreshing…" : "Refresh plan"}
+                          </button>
+                        </div>
+                        {reviewGaps.length > 0 && (
+                          <ul style={{ fontSize: "0.8rem", margin: "0.45rem 0 0 1rem" }}>
+                            {reviewGaps.map((g) => (
+                              <li key={g.id}>
+                                <strong>{g.gap_type}</strong>
+                                {g.section_title ? ` · ${g.section_title}` : ""} — severity{" "}
+                                {typeof g.severity === "number" ? g.severity.toFixed(2) : g.severity}
+                                {g.description ? `: ${g.description}` : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {expansionQueries.length > 0 && (
+                          <details style={{ fontSize: "0.78rem", marginTop: "0.35rem" }}>
+                            <summary>Expansion queries ({expansionQueries.length})</summary>
+                            <ul style={{ margin: "0.25rem 0 0 1rem" }}>
+                              {expansionQueries.map((q) => (
+                                <li key={q.id}>
+                                  #{q.id}: {q.query_text} ({q.status})
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                        {expansionCandidates.length > 0 && (
+                          <div style={{ marginTop: "0.45rem" }}>
+                            <div style={{ fontSize: "0.8rem", fontWeight: 600 }}>
+                              Candidates (select to approve)
+                            </div>
+                            <ul
+                              style={{
+                                listStyle: "none",
+                                padding: 0,
+                                margin: "0.35rem 0 0",
+                                maxHeight: "200px",
+                                overflow: "auto",
+                              }}
+                            >
+                              {expansionCandidates.map((c) => (
+                                <li
+                                  key={c.id}
+                                  style={{
+                                    display: "flex",
+                                    gap: "0.4rem",
+                                    alignItems: "flex-start",
+                                    padding: "0.3rem 0",
+                                    borderBottom: "1px solid #eef2f2",
+                                    fontSize: "0.78rem",
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={c.status !== "suggested"}
+                                    checked={selectedExpansionCandidateIds.includes(c.id)}
+                                    onChange={(e) => toggleExpansionCandidate(c.id, e.target.checked)}
+                                  />
+                                  <span>
+                                    <strong>{c.title}</strong> ({c.year || "—"}) · score{" "}
+                                    {typeof c.relevance_score === "number"
+                                      ? c.relevance_score.toFixed(2)
+                                      : c.relevance_score}{" "}
+                                    · {c.status}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
                     )}
                     {editableReviewPlan?.sections?.map((section, index) => (
                       <div key={index} style={{ marginTop: "0.65rem", paddingTop: "0.5rem", borderTop: "1px solid #e8eeee" }}>
