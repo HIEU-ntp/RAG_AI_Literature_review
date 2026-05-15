@@ -57,6 +57,15 @@ class Settings(BaseSettings):
     review_expansion_default_search_mode: str = "llm_text"
     review_expansion_auto_save_approved_papers: bool = True
 
+    review_enable_llm_judge: bool = False
+    review_judge_model: str = "gpt-4o-mini"
+    review_judge_temperature: float = 0.1
+    review_min_citation_coverage: float = 0.60
+    review_min_evidence_coverage: float = 0.50
+    review_max_unsupported_issue_rate: float = 0.20
+    review_evaluation_default_include_llm_judge: bool = False
+    review_evaluation_max_review_chars: int = 20000
+
     semantic_scholar_api_key: str = ""
     semantic_scholar_url: str = "https://api.semanticscholar.org/graph/v1"
     arxiv_url: str = "https://export.arxiv.org/api/query"
