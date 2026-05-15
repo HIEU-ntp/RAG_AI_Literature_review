@@ -24,6 +24,9 @@ from .models import (
     ResearchTopic,
     ReviewEvidence,
     ReviewEvidenceCache,
+    ReviewExpansionCandidate,
+    ReviewExpansionQuery,
+    ReviewGap,
     ReviewRun,
     ReviewSectionDraft,
     SearchLog,
@@ -60,8 +63,19 @@ from .schemas import (
     ReadingItemResponse,
     RegisterRequest,
     ReviewBudgetConfig,
+    ReviewExpansionApprovalRequest,
+    ReviewExpansionApprovalResponse,
+    ReviewExpansionCandidateResponse,
+    ReviewExpansionQueryResponse,
+    ReviewExpansionSearchRequest,
+    ReviewExpansionSearchResponse,
+    ReviewGapDetectionRequest,
+    ReviewGapDetectionResponse,
+    ReviewGapResponse,
     ReviewGenerateFromPlanRequest,
     ReviewLLMTraceResponse,
+    ReviewPlanRefreshAfterExpansionRequest,
+    ReviewPlanRefreshAfterExpansionResponse,
     ReviewPlanApprovalRequest,
     ReviewPlanApprovalResponse,
     ReviewPlanPrepareRequest,
@@ -88,9 +102,18 @@ from .services.literature_review_v2 import (
     generate_review_from_approved_plan,
     prepare_evidence_first_review_plan,
 )
-from .services.review_plan_workflow import approve_review_plan
+from .services.review_gap_detection import detect_review_gaps
+from .services.review_expansion import generate_expansion_queries
+from .services.review_expansion_search import (
+    approve_expansion_candidates,
+    search_expansion_candidates,
+)
+from .services.review_plan_workflow import approve_review_plan, refresh_plan_after_expansion
 from .services.review_serialization import (
     serialize_llm_trace,
+    serialize_review_expansion_candidate,
+    serialize_review_expansion_query,
+    serialize_review_gap,
     serialize_review_run_detail,
     serialize_review_run_summary,
 )
@@ -146,7 +169,6 @@ def _validate_review_budget_payload(budget: ReviewBudgetConfig) -> None:
             status_code=400,
             detail="full_extraction_threshold must be >= short_extraction_threshold",
         )
-
 
 _allowed_origins = ["*"]
 _cors_env = os.environ.get("CORS_ORIGINS", "")
@@ -235,6 +257,15 @@ def _delete_search_run_children(db: Session, search_run_ids: list[int]) -> None:
 def _delete_review_run_children(db: Session, review_run_ids: list[int]) -> None:
     if not review_run_ids:
         return
+    db.query(ReviewExpansionCandidate).filter(
+        ReviewExpansionCandidate.review_run_id.in_(review_run_ids)
+    ).delete(synchronize_session=False)
+    db.query(ReviewExpansionQuery).filter(
+        ReviewExpansionQuery.review_run_id.in_(review_run_ids)
+    ).delete(synchronize_session=False)
+    db.query(ReviewGap).filter(ReviewGap.review_run_id.in_(review_run_ids)).delete(
+        synchronize_session=False
+    )
     db.query(LLMTrace).filter(LLMTrace.review_run_id.in_(review_run_ids)).delete(
         synchronize_session=False
     )
@@ -244,6 +275,16 @@ def _delete_review_run_children(db: Session, review_run_ids: list[int]) -> None:
     db.query(ReviewEvidence).filter(
         ReviewEvidence.review_run_id.in_(review_run_ids)
     ).delete(synchronize_session=False)
+
+
+def _get_review_run_for_user(
+    db: Session, *, review_run_id: int, user_id: int
+) -> ReviewRun | None:
+    return (
+        db.query(ReviewRun)
+        .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == user_id)
+        .first()
+    )
 
 
 def _fix_review_tables() -> None:
@@ -699,6 +740,39 @@ def cleanup_old_data(
         text(
             """
             DELETE FROM llm_traces
+            WHERE review_run_id IN (
+                SELECT id FROM review_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM review_expansion_candidates
+            WHERE review_run_id IN (
+                SELECT id FROM review_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM review_expansion_queries
+            WHERE review_run_id IN (
+                SELECT id FROM review_runs WHERE user_id != :uid
+            )
+            """
+        ),
+        params,
+    )
+    db.execute(
+        text(
+            """
+            DELETE FROM review_gaps
             WHERE review_run_id IN (
                 SELECT id FROM review_runs WHERE user_id != :uid
             )
@@ -2106,6 +2180,229 @@ def generate_review_from_plan(
         raise HTTPException(status_code=500, detail=f"Review generation failed: {str(exc)[:500]}")
 
     return LiteratureReviewV2Response(**result)
+
+
+@app.post("/review-runs/{review_run_id}/detect-gaps", response_model=ReviewGapDetectionResponse)
+def detect_review_run_gaps(
+    review_run_id: int,
+    payload: ReviewGapDetectionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewGapDetectionResponse:
+    if not settings.review_enable_gap_detection:
+        raise HTTPException(status_code=400, detail="Gap detection is disabled")
+
+    run = _get_review_run_for_user(db, review_run_id=review_run_id, user_id=current_user.id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    if payload.max_gaps > settings.review_hard_max_gaps:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_gaps cannot exceed {settings.review_hard_max_gaps}",
+        )
+
+    try:
+        gaps, warnings = detect_review_gaps(
+            db,
+            review_run=run,
+            max_gaps=payload.max_gaps,
+            min_severity=payload.min_severity,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Gap detection failed: {str(exc)[:500]}")
+
+    return ReviewGapDetectionResponse(
+        review_run_id=run.id,
+        gaps=[ReviewGapResponse(**serialize_review_gap(g)) for g in gaps],
+        warnings=warnings,
+    )
+
+
+@app.post("/review-runs/{review_run_id}/expansion-search", response_model=ReviewExpansionSearchResponse)
+def expansion_search_review_run(
+    review_run_id: int,
+    payload: ReviewExpansionSearchRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewExpansionSearchResponse:
+    run = _get_review_run_for_user(db, review_run_id=review_run_id, user_id=current_user.id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    if payload.max_queries > settings.review_hard_max_expansion_queries:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_queries cannot exceed {settings.review_hard_max_expansion_queries}",
+        )
+    if payload.max_candidates_per_query > settings.review_hard_max_candidates_per_query:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_candidates_per_query cannot exceed {settings.review_hard_max_candidates_per_query}",
+        )
+
+    warnings: list[str] = []
+    try:
+        queries = generate_expansion_queries(
+            db,
+            review_run=run,
+            max_queries=payload.max_queries,
+            min_gap_severity=payload.min_gap_severity,
+        )
+        if not queries:
+            warnings.append("No expansion queries were generated. Run gap detection first.")
+
+        all_queries = (
+            db.query(ReviewExpansionQuery)
+            .filter(ReviewExpansionQuery.review_run_id == run.id)
+            .order_by(ReviewExpansionQuery.priority.asc(), ReviewExpansionQuery.id.asc())
+            .all()
+        )
+
+        search_expansion_candidates(
+            db,
+            review_run=run,
+            queries=[q for q in all_queries if q.status in {"pending", "searched"}],
+            max_candidates_per_query=payload.max_candidates_per_query,
+        )
+
+        all_queries = (
+            db.query(ReviewExpansionQuery)
+            .filter(ReviewExpansionQuery.review_run_id == run.id)
+            .order_by(ReviewExpansionQuery.priority.asc(), ReviewExpansionQuery.id.asc())
+            .all()
+        )
+        candidates = (
+            db.query(ReviewExpansionCandidate)
+            .filter(ReviewExpansionCandidate.review_run_id == run.id)
+            .order_by(ReviewExpansionCandidate.relevance_score.desc())
+            .all()
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Expansion search failed: {str(exc)[:500]}")
+
+    return ReviewExpansionSearchResponse(
+        review_run_id=run.id,
+        queries=[ReviewExpansionQueryResponse(**serialize_review_expansion_query(q)) for q in all_queries],
+        candidates=[
+            ReviewExpansionCandidateResponse(**serialize_review_expansion_candidate(c))
+            for c in candidates
+        ],
+        warnings=warnings,
+    )
+
+
+@app.post("/review-runs/{review_run_id}/expansion-approve", response_model=ReviewExpansionApprovalResponse)
+def expansion_approve_review_run(
+    review_run_id: int,
+    payload: ReviewExpansionApprovalRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewExpansionApprovalResponse:
+    run = (
+        db.query(ReviewRun)
+        .options(joinedload(ReviewRun.topic))
+        .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
+        .first()
+    )
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    max_approved = (
+        payload.max_approved_extra_papers
+        if payload.max_approved_extra_papers is not None
+        else settings.review_default_max_approved_extra_papers
+    )
+    if max_approved > settings.review_hard_max_approved_extra_papers:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_approved_extra_papers cannot exceed {settings.review_hard_max_approved_extra_papers}",
+        )
+
+    if not payload.candidate_ids:
+        raise HTTPException(status_code=400, detail="candidate_ids must not be empty")
+
+    try:
+        approved, warnings = approve_expansion_candidates(
+            db,
+            review_run=run,
+            candidate_ids=payload.candidate_ids,
+            max_approved_extra_papers=max_approved,
+            add_to_reading_list=payload.add_to_reading_list,
+            extract_evidence=payload.extract_evidence,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Expansion approval failed: {str(exc)[:500]}")
+
+    added_rl = sum(1 for c in approved if c.reading_list_item_id)
+    evidence_created = sum(1 for c in approved if c.review_evidence_id)
+
+    return ReviewExpansionApprovalResponse(
+        review_run_id=run.id,
+        approved_count=len(approved),
+        added_to_reading_list_count=added_rl,
+        evidence_created_count=evidence_created,
+        candidates=[
+            ReviewExpansionCandidateResponse(**serialize_review_expansion_candidate(c))
+            for c in approved
+        ],
+        warnings=warnings,
+    )
+
+
+@app.post(
+    "/review-runs/{review_run_id}/refresh-plan",
+    response_model=ReviewPlanRefreshAfterExpansionResponse,
+)
+def refresh_review_run_plan(
+    review_run_id: int,
+    payload: ReviewPlanRefreshAfterExpansionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReviewPlanRefreshAfterExpansionResponse:
+    run = (
+        db.query(ReviewRun)
+        .options(joinedload(ReviewRun.topic))
+        .filter(ReviewRun.id == review_run_id, ReviewRun.user_id == current_user.id)
+        .first()
+    )
+    if not run:
+        raise HTTPException(status_code=404, detail="Review run not found")
+
+    if payload.max_sections < 1 or payload.max_sections > settings.review_hard_max_sections:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_sections must be between 1 and {settings.review_hard_max_sections}",
+        )
+
+    try:
+        plan = refresh_plan_after_expansion(
+            db,
+            review_run=run,
+            max_sections=payload.max_sections,
+            replace_existing_plan=payload.replace_existing_plan,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Plan refresh failed: {str(exc)[:500]}")
+
+    gaps = (
+        db.query(ReviewGap)
+        .filter(ReviewGap.review_run_id == run.id)
+        .order_by(ReviewGap.severity.desc())
+        .all()
+    )
+
+    return ReviewPlanRefreshAfterExpansionResponse(
+        review_run_id=run.id,
+        plan=plan if isinstance(plan, dict) else {},
+        gaps=[ReviewGapResponse(**serialize_review_gap(g)) for g in gaps],
+        evidence_count=run.evidence_count,
+        warnings=[],
+    )
 
 
 @app.get("/review-runs", response_model=ReviewRunListResponse)
