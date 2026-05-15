@@ -181,6 +181,17 @@ export default function App() {
   const [isApprovingReviewPlan, setIsApprovingReviewPlan] = useState(false);
   const [isGeneratingApprovedReview, setIsGeneratingApprovedReview] = useState(false);
   const [reviewPlanWarnings, setReviewPlanWarnings] = useState([]);
+  const [reviewBudget, setReviewBudget] = useState({
+    max_papers: 20,
+    max_sections: 5,
+    chunk_k_per_paper: 3,
+    enable_cache: true,
+    force_refresh_evidence: false,
+    include_metadata_only: true,
+    enforce_cost_limit: true,
+    max_estimated_cost_usd: 0.1,
+  });
+  const [lastReviewCostInfo, setLastReviewCostInfo] = useState(null);
   const [annotationsDraft, setAnnotationsDraft] = useState({});
   const [excludedKeywordsByTopic, setExcludedKeywordsByTopic] = useState({});
 
@@ -472,6 +483,19 @@ export default function App() {
     }
   }
 
+  function reviewBudgetPayload() {
+    return {
+      max_papers: reviewBudget.max_papers,
+      max_sections: reviewBudget.max_sections,
+      chunk_k_per_paper: reviewBudget.chunk_k_per_paper,
+      enable_cache: reviewBudget.enable_cache,
+      force_refresh_evidence: reviewBudget.force_refresh_evidence,
+      include_metadata_only: reviewBudget.include_metadata_only,
+      enforce_cost_limit: reviewBudget.enforce_cost_limit,
+      max_estimated_cost_usd: reviewBudget.max_estimated_cost_usd,
+    };
+  }
+
   async function generateLiteratureReviewV2() {
     if (!selectedTopicId) return;
     setReviewLoading(true);
@@ -483,14 +507,20 @@ export default function App() {
       const data = await api("/literature-review-v2", "POST", token, {
         topic_id: selectedTopicId,
         mode: "evidence_first",
-        max_papers: null,
-        max_sections: 5,
+        max_papers: reviewBudget.max_papers,
+        max_sections: reviewBudget.max_sections,
         save_to_topic: true,
+        budget: reviewBudgetPayload(),
         retrieval: {
-          chunk_k_per_paper: 3,
+          chunk_k_per_paper: reviewBudget.chunk_k_per_paper,
           use_fulltext: true,
           use_abstract_fallback: true,
         },
+      });
+      setLastReviewCostInfo({
+        budget: data.budget,
+        cache: data.cache,
+        cost: data.cost,
       });
       setReviewText(data.review || "");
       const metrics = data.metrics && typeof data.metrics === "object" ? data.metrics : {};
@@ -542,6 +572,12 @@ export default function App() {
         include_traces: "true",
       });
       setReviewRunDetail(data);
+      if (
+        (data.status === "planned" || data.status === "plan_approved") &&
+        data.plan_status !== "completed"
+      ) {
+        hydratePlanEditorFromRunDetail(data);
+      }
     } catch (e) {
       setErrorWithToast(e.message);
     } finally {
@@ -575,6 +611,41 @@ export default function App() {
     });
   }
 
+  function hydratePlanEditorFromRunDetail(data) {
+    if (!data?.id) return;
+    const approved =
+      data.approved_plan && typeof data.approved_plan === "object" && data.approved_plan.sections?.length
+        ? data.approved_plan
+        : null;
+    const draft =
+      data.plan && typeof data.plan === "object" && data.plan.sections?.length ? data.plan : null;
+    const pl = approved || draft;
+    if (!pl) return;
+
+    setPreparedReviewPlan({
+      review_run_id: data.id,
+      topic_id: data.topic_id,
+      topic_title: data.topic_title,
+      status: data.status,
+      plan_status: data.plan_status,
+      paper_count: data.paper_count,
+      evidence_count: data.evidence_count,
+      plan: pl,
+      warnings: data.warnings || [],
+      evidence: data.evidence || [],
+    });
+    setEditableReviewPlan({
+      sections: Array.isArray(pl.sections) ? pl.sections.map((s) => ({ ...s })) : [],
+      warnings: Array.isArray(pl.warnings) ? [...pl.warnings] : [],
+      must_not_claim: Array.isArray(pl.must_not_claim) ? [...pl.must_not_claim] : [],
+    });
+    setReviewPlanWarnings(data.warnings || []);
+  }
+
+  const canGenerateFromApprovedPlan =
+    preparedReviewPlan?.review_run_id > 0 &&
+    (preparedReviewPlan.plan_status === "approved" || preparedReviewPlan.plan_status === "completed");
+
   async function prepareEvidenceFirstReviewPlan() {
     if (!selectedTopicId || !token) return;
     setIsPreparingReviewPlan(true);
@@ -583,13 +654,19 @@ export default function App() {
       const data = await api("/review-plan", "POST", token, {
         topic_id: selectedTopicId,
         mode: "evidence_first",
-        max_papers: null,
-        max_sections: 5,
+        max_papers: reviewBudget.max_papers,
+        max_sections: reviewBudget.max_sections,
+        budget: reviewBudgetPayload(),
         retrieval: {
-          chunk_k_per_paper: 3,
+          chunk_k_per_paper: reviewBudget.chunk_k_per_paper,
           use_fulltext: true,
           use_abstract_fallback: true,
         },
+      });
+      setLastReviewCostInfo({
+        budget: data.budget,
+        cache: data.cache,
+        cost: data.cost,
       });
       setPreparedReviewPlan(data);
       const pl = data.plan && typeof data.plan === "object" ? data.plan : {};
@@ -1931,6 +2008,112 @@ onClick={() => setSelectedTopicId(topic.id)}
                     }}
                   >
                     <p className="panel-kicker" style={{ marginBottom: "0.4rem" }}>
+                      Review budget
+                    </p>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))",
+                        gap: "0.5rem",
+                        marginBottom: "0.65rem",
+                        fontSize: "0.82rem",
+                      }}
+                    >
+                      <label>
+                        Max papers
+                        <input
+                          type="number"
+                          min="1"
+                          max="50"
+                          className="field"
+                          style={{ width: "100%", marginTop: "0.2rem" }}
+                          value={reviewBudget.max_papers}
+                          onChange={(e) =>
+                            setReviewBudget({ ...reviewBudget, max_papers: Number(e.target.value) })
+                          }
+                        />
+                      </label>
+                      <label>
+                        Max sections
+                        <input
+                          type="number"
+                          min="1"
+                          max="6"
+                          className="field"
+                          style={{ width: "100%", marginTop: "0.2rem" }}
+                          value={reviewBudget.max_sections}
+                          onChange={(e) =>
+                            setReviewBudget({ ...reviewBudget, max_sections: Number(e.target.value) })
+                          }
+                        />
+                      </label>
+                      <label>
+                        Chunks / paper
+                        <input
+                          type="number"
+                          min="1"
+                          max="5"
+                          className="field"
+                          style={{ width: "100%", marginTop: "0.2rem" }}
+                          value={reviewBudget.chunk_k_per_paper}
+                          onChange={(e) =>
+                            setReviewBudget({
+                              ...reviewBudget,
+                              chunk_k_per_paper: Number(e.target.value),
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        Cost limit (USD)
+                        <input
+                          type="number"
+                          min="0.001"
+                          step="0.01"
+                          className="field"
+                          style={{ width: "100%", marginTop: "0.2rem" }}
+                          value={reviewBudget.max_estimated_cost_usd}
+                          onChange={(e) =>
+                            setReviewBudget({
+                              ...reviewBudget,
+                              max_estimated_cost_usd: Number(e.target.value),
+                            })
+                          }
+                        />
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                        <input
+                          type="checkbox"
+                          checked={reviewBudget.enable_cache}
+                          onChange={(e) =>
+                            setReviewBudget({ ...reviewBudget, enable_cache: e.target.checked })
+                          }
+                        />
+                        Use evidence cache
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                        <input
+                          type="checkbox"
+                          checked={reviewBudget.force_refresh_evidence}
+                          onChange={(e) =>
+                            setReviewBudget({
+                              ...reviewBudget,
+                              force_refresh_evidence: e.target.checked,
+                            })
+                          }
+                        />
+                        Force refresh evidence
+                      </label>
+                    </div>
+                    {lastReviewCostInfo && (
+                      <details style={{ fontSize: "0.78rem", marginBottom: "0.65rem" }}>
+                        <summary>Budget / cache / cost (last run)</summary>
+                        <pre style={{ maxHeight: "160px", overflow: "auto", fontSize: "0.72rem" }}>
+                          {JSON.stringify(lastReviewCostInfo, null, 2)}
+                        </pre>
+                      </details>
+                    )}
+                    <p className="panel-kicker" style={{ marginBottom: "0.4rem" }}>
                       Plan approval
                     </p>
                     <div className="button-row" style={{ flexWrap: "wrap" }}>
@@ -1954,7 +2137,7 @@ onClick={() => setSelectedTopicId(topic.id)}
                         type="button"
                         className="button button-primary"
                         onClick={generateApprovedReview}
-                        disabled={!preparedReviewPlan?.review_run_id || isGeneratingApprovedReview}
+                        disabled={!canGenerateFromApprovedPlan || isGeneratingApprovedReview}
                       >
                         {isGeneratingApprovedReview ? "Generating…" : "Generate from approved plan"}
                       </button>
@@ -2074,7 +2257,8 @@ onClick={() => setSelectedTopicId(topic.id)}
                               }}
                             >
                               <span>
-                                <strong>#{r.id}</strong> · {r.status} ·{" "}
+                                <strong>#{r.id}</strong> · {r.status}
+                                {r.plan_status ? ` · plan ${r.plan_status}` : ""} ·{" "}
                                 {r.created_at ? new Date(r.created_at).toLocaleString() : "—"}
                               </span>
                               <span>

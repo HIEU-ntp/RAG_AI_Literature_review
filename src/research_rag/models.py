@@ -405,6 +405,53 @@ class ReviewEvidence(Base):
     paper: Mapped["Paper | None"] = relationship()
 
 
+class ReviewEvidenceCache(Base):
+    __tablename__ = "review_evidence_cache"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "paper_id",
+            "source_hash",
+            "prompt_version",
+            "extraction_tier",
+            name="uq_review_evidence_cache_user_paper_hash_version_tier",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    topic_id: Mapped[int | None] = mapped_column(
+        ForeignKey("research_topics.id"), nullable=True, index=True
+    )
+
+    paper_id: Mapped[int | None] = mapped_column(ForeignKey("papers.id"), nullable=True, index=True)
+    reading_list_item_id: Mapped[int | None] = mapped_column(
+        ForeignKey("reading_list_items.id"),
+        nullable=True,
+        index=True,
+    )
+
+    source_hash: Mapped[str] = mapped_column(String(64), index=True)
+    prompt_version: Mapped[str] = mapped_column(String(64), index=True)
+    extraction_tier: Mapped[str] = mapped_column(String(32), default="full", index=True)
+
+    title: Mapped[str] = mapped_column(Text, default="")
+    year: Mapped[str] = mapped_column(String(32), default="")
+    authors: Mapped[str] = mapped_column(Text, default="")
+    venue: Mapped[str] = mapped_column(String(255), default="")
+
+    evidence_json: Mapped[str] = mapped_column(Text, default="{}")
+    source_chunks_json: Mapped[str] = mapped_column(Text, default="[]")
+    warnings_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    confidence: Mapped[float] = mapped_column(Float, default=0.0)
+
+    hit_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class ReviewSectionDraft(Base):
     __tablename__ = "review_section_drafts"
 

@@ -81,12 +81,18 @@ def serialize_llm_trace(trace: LLMTrace) -> dict[str, Any]:
 
 def serialize_review_run_summary(run: ReviewRun) -> dict[str, Any]:
     topic = run.topic
+    request = safe_json_loads(run.request_json, {})
+    if not isinstance(request, dict):
+        request = {}
     m = safe_json_loads(run.metrics_json, {})
     if not isinstance(m, dict):
         m = {}
     c = safe_json_loads(run.cost_json, {})
     if not isinstance(c, dict):
         c = {}
+    cache_payload = m.get("cache", {})
+    if not isinstance(cache_payload, dict):
+        cache_payload = {}
     return {
         "id": run.id,
         "topic_id": run.topic_id,
@@ -104,6 +110,8 @@ def serialize_review_run_summary(run: ReviewRun) -> dict[str, Any]:
         "latency_ms": run.latency_ms,
         "metrics": m,
         "cost": c,
+        "budget": request.get("budget", {}) if isinstance(request.get("budget"), dict) else {},
+        "cache": cache_payload,
         "review_preview": (run.final_review or "")[:500],
     }
 
@@ -130,6 +138,15 @@ def serialize_review_run_detail(
     approved_plan = safe_json_loads(getattr(run, "approved_plan_json", None), {})
     if not isinstance(approved_plan, dict):
         approved_plan = {}
+    request = safe_json_loads(run.request_json, {})
+    if not isinstance(request, dict):
+        request = {}
+    cache_payload = m.get("cache", {})
+    if not isinstance(cache_payload, dict):
+        cache_payload = {}
+    budget_payload = request.get("budget", {})
+    if not isinstance(budget_payload, dict):
+        budget_payload = {}
 
     evidence_items = sorted(run.evidence_items, key=lambda item: item.id)
     section_items = sorted(run.section_drafts, key=lambda item: item.section_order)
@@ -155,6 +172,9 @@ def serialize_review_run_detail(
         "metrics": m,
         "warnings": [str(x) for x in rw],
         "cost": cost,
+        "budget": budget_payload,
+        "cache": cache_payload,
+        "request": request,
         "evidence": [serialize_review_evidence(ev) for ev in evidence_items],
         "sections": [serialize_review_section(s) for s in section_items],
         "traces": trace_payload,
