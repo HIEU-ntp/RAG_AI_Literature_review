@@ -306,31 +306,39 @@ def build_query_plan(
     *,
     topic_title: str,
     topic_description: str,
-    original_query: str,
+    original_query: str | None,
     clarifying_answers: dict[str, Any] | None = None,
     relation_types: list[str] | None = None,
     max_query_variants: int = 8,
     search_mode: str = "llm_text",
     paper_profile_json: str = "",
+    include_original_variant: bool = True,
 ) -> dict:
     """Call LLM to generate structured query plan with research intent and query variants."""
+    original_query_clean = (original_query or "").strip()
+
     if not settings.openai_api_key:
-        # Fallback: return minimal plan
+        fallback_query = original_query_clean or "paper-aware literature search"
+        fallback_type = "original" if include_original_variant and original_query_clean else "paper_profile"
         return {
             "plan_id": "fallback-plan",
             "research_intent": {
-                "primary_goal": original_query,
+                "primary_goal": fallback_query,
                 "problem_scope": topic_description,
-                "key_terms": original_query.split()[:5],
+                "key_terms": fallback_query.split()[:8],
                 "facets": [],
             },
             "clarifying_questions": [],
             "query_variants": [
                 {
-                    "query": original_query,
-                    "type": "original",
-                    "priority": 1.0,
-                    "rationale": "Original user query",
+                    "query": fallback_query,
+                    "type": fallback_type,
+                    "priority": 1.0 if fallback_type == "original" else 0.9,
+                    "rationale": (
+                        "Original user query"
+                        if fallback_type == "original"
+                        else "Fallback query generated from uploaded paper profile context"
+                    ),
                     "avoid": [],
                 }
             ],
@@ -339,20 +347,31 @@ def build_query_plan(
         }
 
     client = get_openai_client()
-    
+
+    if include_original_variant and original_query_clean:
+        original_rule = (
+            "The first query variant must preserve the original user query with type=\"original\".\n"
+            "Other variants should be complementary angles, not near-duplicates.\n"
+        )
+    else:
+        original_rule = (
+            "No original user query was provided. Generate all query variants from the uploaded paper profile.\n"
+            "Do not create a type=\"original\" variant.\n"
+            "The first variant should target papers addressing the same research problem/task as the uploaded paper.\n"
+            "Other variants should target methods, datasets, baselines, limitations, recent extensions, and survey/background as relevant.\n"
+        )
+
     system_prompt = (
         "You are a conservative academic search query planner.\n"
         "Do not invent datasets, methods, authors, or benchmark names unless they appear in the "
         "user query, topic description, clarifying answers, or provided paper profile.\n"
-        "Always preserve the original user query as the first query variant in query_variants.\n"
+        f"{original_rule}"
         "Generate multiple focused query variants; avoid vague queries like 'AI research'.\n"
         "If uncertain, add clarifying_questions instead of inventing specificity.\n"
         "Return exactly one valid JSON object. No markdown fences. No text outside JSON.\n"
         "Give every clarifying_questions entry a stable unique id string; never reuse ids.\n"
         "Treat user clarifying answers as authoritative; do not contradict them when generating variants.\n"
-        "Keep query_variants short and distinct: one variant close to the original query, others complementary "
-        "angles (method, dataset, evaluation, limitation) rather than near-duplicates.\n"
-        "Never compress all clarifying answers into a single long run-on query; spread intent across variants.\n"
+        "Keep query_variants short and distinct.\n"
         "When a paper profile is present, align variants with requested relation types without inventing paper-specific facts.\n\n"
         "Clarifying question rules:\n"
         "- If the search direction cannot be selected confidently, create a clarifying question and set required=true.\n"
@@ -361,12 +380,11 @@ def build_query_plan(
         "- Prefer multiple-choice questions when possible.\n"
         "- Each question must include a short reason explaining why the answer changes the search strategy.\n\n"
         "Query variant rules:\n"
-        "- Always keep the original user query as the first query variant with type=\"original\".\n"
         "- Generate short academic search queries, preferably 5–14 words.\n"
         "- Do not create very long queries by concatenating all keywords.\n"
         "- Avoid hallucinated datasets, methods, metrics, author names, or benchmark names.\n"
         "- If using a paper profile, generate variants for relation types such as same_problem, same_method, "
-        "same_dataset, limitation_driven, and survey/background when relevant.\n"
+        "same_dataset, improve_limitation, compare_baseline, survey_background, recent_extensions, and opposite_or_contrastive when relevant.\n"
         "- If uncertain, ask a clarifying question instead of inventing specificity."
     )
     
@@ -382,11 +400,17 @@ def build_query_plan(
             "compare_baseline, survey_background, recent_extensions, opposite_or_contrastive.\n\n"
         )
 
+    query_block = (
+        f"User research description / search query: {original_query_clean}\n\n"
+        if original_query_clean
+        else "User research description / search query: NONE PROVIDED. Use the uploaded paper profile as the primary search intent.\n\n"
+    )
+
     user_prompt = (
         f"Search mode: {search_mode}\n\n"
         f"Topic title: {topic_title}\n\n"
         f"Topic description: {topic_description}\n\n"
-        f"User research description / search query: {original_query}\n\n"
+        f"{query_block}"
         f"{paper_block}"
         f"User clarifying answers, if any:\n{clarifying_answers_json}\n\n"
         f"Requested relation types:\n{relation_types_json}\n\n"
@@ -438,22 +462,27 @@ def build_query_plan(
         plan_dict = parse_json_object(content)
         return plan_dict
     except (json.JSONDecodeError, ValueError) as e:
-        # Fallback if JSON parsing fails
+        fallback_query = original_query_clean or "paper-aware literature search"
+        fallback_type = "original" if include_original_variant and original_query_clean else "paper_profile"
         return {
             "plan_id": "fallback-parse-error",
             "research_intent": {
-                "primary_goal": original_query,
+                "primary_goal": fallback_query,
                 "problem_scope": topic_description,
-                "key_terms": original_query.split()[:5],
+                "key_terms": fallback_query.split()[:8],
                 "facets": [],
             },
             "clarifying_questions": [],
             "query_variants": [
                 {
-                    "query": original_query,
-                    "type": "original",
-                    "priority": 1.0,
-                    "rationale": "Original user query (fallback due to parsing error)",
+                    "query": fallback_query,
+                    "type": fallback_type,
+                    "priority": 1.0 if fallback_type == "original" else 0.9,
+                    "rationale": (
+                        "Original user query (fallback due to parsing error)"
+                        if fallback_type == "original"
+                        else "Fallback query generated from uploaded paper profile context"
+                    ),
                     "avoid": [],
                 }
             ],

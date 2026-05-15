@@ -118,15 +118,26 @@ def compute_mode3_score(
     relation_score: float = 0.0,
     topic_profile_score: float = 0.0,
     recency_score: float = 0.0,
-) -> float:
-    weights = {
-        "original": 0.20,
-        "expanded": 0.25,
-        "paper": 0.25,
-        "relation": 0.15,
-        "topic": 0.10,
-        "recency": 0.05,
-    }
+    has_original_query: bool = True,
+) -> tuple[float, dict]:
+    if has_original_query:
+        weights = {
+            "original": 0.20,
+            "expanded": 0.25,
+            "paper": 0.25,
+            "relation": 0.15,
+            "topic": 0.10,
+            "recency": 0.05,
+        }
+    else:
+        weights = {
+            "original": 0.00,
+            "expanded": 0.35,
+            "paper": 0.30,
+            "relation": 0.20,
+            "topic": 0.10,
+            "recency": 0.05,
+        }
 
     final_score = (
         weights["original"] * original_query_score
@@ -137,7 +148,7 @@ def compute_mode3_score(
         + weights["recency"] * recency_score
     )
 
-    return min(1.0, max(0.0, final_score))
+    return min(1.0, max(0.0, final_score)), weights
 
 
 def compute_recency_score(year: str | int | None) -> float:
@@ -559,13 +570,15 @@ def score_variant_components(
         rel_s = compute_relation_match_score(
             paper_text, paper_profile, relation_types, paper_year=paper.get("year")
         )
-        final = compute_mode3_score(
+        has_original_query = any(str(m.get("type", "")).lower() == "original" for m in matched_variants)
+        final, mode3_weights = compute_mode3_score(
             original_query_score=original_score,
             expanded_query_score=expanded_score,
             paper_profile_score=pp_s,
             relation_score=rel_s,
             topic_profile_score=tp_score,
             recency_score=recency,
+            has_original_query=has_original_query,
         )
         bd = ScoreBreakdown(
             mode=search_mode,
@@ -576,7 +589,7 @@ def score_variant_components(
             topic_profile_score=tp_score,
             recency_score=recency,
             final_score=final,
-            weights={"original": 0.2, "expanded": 0.25, "paper": 0.25, "relation": 0.15, "topic": 0.1, "recency": 0.05},
+            weights=mode3_weights,
         )
         return final, bd.model_dump()
 

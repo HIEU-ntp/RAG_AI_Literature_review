@@ -1183,6 +1183,41 @@ def _load_or_extract_paper_profile(
     return paper_profile
 
 
+def _paper_profile_default_query(paper_profile: PaperProfile) -> str:
+    parts: list[str] = []
+
+    suggestions = getattr(paper_profile, "search_intent_suggestions", None) or []
+    if isinstance(suggestions, list):
+        parts.extend(str(x).strip() for x in suggestions[:2] if str(x).strip())
+
+    for attr in ("problem", "task", "domain"):
+        value = getattr(paper_profile, attr, "") or ""
+        if str(value).strip():
+            parts.append(str(value).strip())
+
+    methods = getattr(paper_profile, "methods", None) or []
+    if isinstance(methods, list) and methods:
+        parts.append(" ".join(str(x).strip() for x in methods[:3] if str(x).strip()))
+
+    datasets = getattr(paper_profile, "datasets", None) or []
+    if isinstance(datasets, list) and datasets:
+        parts.append(" ".join(str(x).strip() for x in datasets[:2] if str(x).strip()))
+
+    key_terms = getattr(paper_profile, "key_terms", None) or []
+    if isinstance(key_terms, list) and key_terms:
+        parts.append(" ".join(str(x).strip() for x in key_terms[:5] if str(x).strip()))
+
+    text = " ".join(p for p in parts if p).strip()
+
+    if text:
+        return text[:500]
+
+    if getattr(paper_profile, "title", ""):
+        return str(paper_profile.title).strip()[:500]
+
+    return "PDF-only paper-aware search"
+
+
 def _query_plan_log_payload(
     plan: QueryPlan,
     mode: str,
@@ -1207,6 +1242,8 @@ def _query_plan_from_payload_or_llm(
     paper_profile: PaperProfile | None,
     relation_types: list[str],
     response_warnings: list[str],
+    effective_query: str | None = None,
+    include_original_variant: bool = True,
 ) -> QueryPlan:
     ov = payload.query_plan_override
     if ov is not None:
@@ -1218,21 +1255,28 @@ def _query_plan_from_payload_or_llm(
                 detail=f"Invalid query_plan_override: {e}",
             ) from e
         return plan
+    eq = effective_query if effective_query is not None else (payload.query or "")
     try:
         return build_query_plan(
             topic_title=topic.title,
             topic_description=topic.description,
-            original_query=payload.query,
+            original_query=eq,
             search_mode=search_mode,
             paper_profile=paper_profile,
             clarifying_answers=payload.clarifying_answers or {},
             relation_types=relation_types,
             max_query_variants=payload.max_query_variants,
+            include_original_variant=include_original_variant,
         )
     except Exception as e:
         print(f"Query planning failed ({search_mode}): {e}")
         response_warnings.append("LLM query planning failed; using fallback plan.")
-        return build_fallback_query_plan(original_query=payload.query, topic_description=topic.description)
+        return build_fallback_query_plan(
+            original_query=eq,
+            topic_description=topic.description,
+            paper_profile=paper_profile,
+            include_original_variant=include_original_variant,
+        )
 
 
 @app.post("/search", response_model=SearchResponse)
@@ -1252,23 +1296,42 @@ def search_topic(
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found")
 
+    paper_profile_for_search: PaperProfile | None = None
+    include_original_variant = True
+    effective_query = (payload.query or "").strip()
+
+    if payload.search_mode == "paper_aware":
+        if not payload.paper_context_id:
+            raise HTTPException(status_code=400, detail="paper_context_id is required for paper_aware mode.")
+
+        paper_profile_for_search = _load_or_extract_paper_profile(
+            db=db,
+            current_user=current_user,
+            topic=topic,
+            paper_context_id=payload.paper_context_id,
+        )
+
+        if not effective_query:
+            effective_query = _paper_profile_default_query(paper_profile_for_search)
+            include_original_variant = False
+
     search_run = create_search_run(
         db,
         user_id=current_user.id,
         topic_id=topic.id,
-        query=payload.query,
+        query=effective_query,
         search_mode=payload.search_mode,
-        request_payload=payload.model_dump(),
+        request_payload={**payload.model_dump(), "effective_query": effective_query, "include_original_variant": include_original_variant},
         paper_context_id=payload.paper_context_id,
     )
 
-    db.add(SearchLog(topic_id=topic.id, query=payload.query))
+    db.add(SearchLog(topic_id=topic.id, query=effective_query))
     log_user_event(
         db,
         user_id=current_user.id,
         topic_id=topic.id,
         event_type="search",
-        query=payload.query,
+        query=effective_query,
         search_run_id=search_run.id,
     )
 
@@ -1306,7 +1369,7 @@ def search_topic(
             start_ms = int(time.time() * 1000)
             try:
                 raw_live = live_rag_search(
-                    query=payload.query,
+                    query=effective_query,
                     topic_description=topic.description,
                     top_k=fetch_k,
                     topic_profile=topic_profile,
@@ -1321,7 +1384,7 @@ def search_topic(
                 log_variant_trace(
                     db,
                     search_run_id=search_run.id,
-                    query_variant=payload.query,
+                    query_variant=effective_query,
                     variant_type="original",
                     priority=1.0,
                     provider="live_combined",
@@ -1334,7 +1397,7 @@ def search_topic(
                 log_variant_trace(
                     db,
                     search_run_id=search_run.id,
-                    query_variant=payload.query,
+                    query_variant=effective_query,
                     variant_type="original",
                     priority=1.0,
                     provider="live_combined",
@@ -1364,7 +1427,7 @@ def search_topic(
                     clarifying_answers=payload.clarifying_answers,
                     relation_types=[],
                 ),
-                original_query=payload.query,
+                original_query=effective_query,
                 search_mode="llm_text",
             )
             db.add(query_plan_log)
@@ -1376,7 +1439,7 @@ def search_topic(
             results = planned_multi_query_search(
                 query_plan=query_plan_out,
                 topic_description=topic.description,
-                original_query=payload.query,
+                original_query=effective_query,
                 top_k=payload.top_k,
                 topic_id=topic.id,
                 user_id=current_user.id,
@@ -1397,12 +1460,14 @@ def search_topic(
             if not payload.paper_context_id:
                 raise HTTPException(status_code=400, detail="paper_context_id is required for paper_aware mode.")
 
-            paper_profile = _load_or_extract_paper_profile(
-                db=db,
-                current_user=current_user,
-                topic=topic,
-                paper_context_id=payload.paper_context_id,
-            )
+            paper_profile = paper_profile_for_search
+            if paper_profile is None:
+                paper_profile = _load_or_extract_paper_profile(
+                    db=db,
+                    current_user=current_user,
+                    topic=topic,
+                    paper_context_id=payload.paper_context_id,
+                )
 
             query_plan_out = _query_plan_from_payload_or_llm(
                 payload=payload,
@@ -1411,6 +1476,8 @@ def search_topic(
                 paper_profile=paper_profile,
                 relation_types=[str(x) for x in (payload.relation_types or [])],
                 response_warnings=response_warnings,
+                effective_query=effective_query,
+                include_original_variant=include_original_variant,
             )
 
             query_plan_log = QueryPlanLog(
@@ -1423,7 +1490,7 @@ def search_topic(
                     clarifying_answers=payload.clarifying_answers,
                     relation_types=[str(x) for x in (payload.relation_types or [])],
                 ),
-                original_query=payload.query,
+                original_query=effective_query,
                 search_mode="paper_aware",
             )
             db.add(query_plan_log)
@@ -1435,7 +1502,7 @@ def search_topic(
             results = planned_multi_query_search(
                 query_plan=query_plan_out,
                 topic_description=topic.description,
-                original_query=payload.query,
+                original_query=effective_query,
                 top_k=payload.top_k,
                 topic_id=topic.id,
                 user_id=current_user.id,
@@ -1485,7 +1552,7 @@ def search_topic(
                     clarifying_answers=payload.clarifying_answers,
                     relation_types=hybrid_relations,
                 ),
-                original_query=payload.query,
+                original_query=effective_query,
                 search_mode="hybrid",
             )
             db.add(query_plan_log)
@@ -1497,7 +1564,7 @@ def search_topic(
             results = hybrid_planned_search(
                 query_plan=query_plan_out,
                 topic_description=topic.description,
-                original_query=payload.query,
+                original_query=effective_query,
                 top_k=payload.top_k,
                 topic_id=topic.id,
                 user_id=current_user.id,
@@ -1517,7 +1584,7 @@ def search_topic(
             start_ms = int(time.time() * 1000)
             try:
                 raw_live = live_rag_search(
-                    query=payload.query,
+                    query=effective_query,
                     topic_description=topic.description,
                     top_k=payload.top_k,
                     topic_profile=topic_profile,
@@ -1527,7 +1594,7 @@ def search_topic(
                 log_variant_trace(
                     db,
                     search_run_id=search_run.id,
-                    query_variant=payload.query,
+                    query_variant=effective_query,
                     variant_type="original",
                     priority=1.0,
                     provider="live_combined",
@@ -1541,7 +1608,7 @@ def search_topic(
                 log_variant_trace(
                     db,
                     search_run_id=search_run.id,
-                    query_variant=payload.query,
+                    query_variant=effective_query,
                     variant_type="original",
                     priority=1.0,
                     provider="live_combined",
@@ -1598,7 +1665,7 @@ def search_topic(
             stage="query_planning_search",
             model=settings.openai_chat_model,
             input_data={
-                "query": payload.query,
+                "query": effective_query,
                 "search_mode": effective_mode,
                 "paper_context_id": payload.paper_context_id,
                 "relation_types": [str(x) for x in (payload.relation_types or [])],
@@ -1621,7 +1688,7 @@ def search_topic(
     db.commit()
 
     return SearchResponse(
-        query=payload.query,
+        query=effective_query,
         results=paper_results,
         search_mode=effective_mode,
         query_plan=query_plan_out,
@@ -2888,17 +2955,25 @@ def create_query_plan(
 
     relation_types = [str(x) for x in (payload.relation_types or [])]
 
+    effective_query = (payload.original_query or "").strip()
+    include_original_variant = True
+
+    if payload.search_mode == "paper_aware" and preview_paper is not None and not effective_query:
+        effective_query = _paper_profile_default_query(preview_paper)
+        include_original_variant = False
+
     start_ms = int(time.time() * 1000)
     try:
         plan = build_query_plan(
             topic_title=topic.title,
             topic_description=topic.description,
-            original_query=payload.original_query,
+            original_query=effective_query,
             search_mode=payload.search_mode,
             paper_profile=preview_paper,
             clarifying_answers=payload.clarifying_answers or {},
             relation_types=relation_types,
             max_query_variants=payload.max_query_variants,
+            include_original_variant=include_original_variant,
         )
         log_llm_trace(
             db,
@@ -2908,19 +2983,22 @@ def create_query_plan(
             stage="query_planning_preview",
             model=settings.openai_chat_model,
             input_data={
-                "original_query": payload.original_query,
+                "original_query": effective_query,
                 "search_mode": payload.search_mode,
                 "topic_title": topic.title,
                 "relation_types": relation_types,
                 "paper_context_id": preview_ctx,
+                "include_original_variant": include_original_variant,
             },
             output_data=plan.model_dump(),
             latency_ms=int(time.time() * 1000) - start_ms,
         )
     except Exception as e:
         plan = build_fallback_query_plan(
-            original_query=payload.original_query,
+            original_query=effective_query,
             topic_description=topic.description,
+            paper_profile=preview_paper,
+            include_original_variant=include_original_variant,
         )
         plan.warnings.append(f"Query planning error: {e}")
         log_llm_trace(
@@ -2931,11 +3009,12 @@ def create_query_plan(
             stage="query_planning_preview",
             model=settings.openai_chat_model,
             input_data={
-                "original_query": payload.original_query,
+                "original_query": effective_query,
                 "search_mode": payload.search_mode,
                 "topic_title": topic.title,
                 "relation_types": relation_types,
                 "paper_context_id": preview_ctx,
+                "include_original_variant": include_original_variant,
             },
             output_data=plan.model_dump(),
             latency_ms=int(time.time() * 1000) - start_ms,
@@ -2953,7 +3032,7 @@ def create_query_plan(
                 clarifying_answers=payload.clarifying_answers,
                 relation_types=relation_types,
             ),
-            original_query=payload.original_query,
+            original_query=effective_query,
             search_mode=payload.search_mode,
         )
     )
