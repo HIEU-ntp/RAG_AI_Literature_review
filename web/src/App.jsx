@@ -298,6 +298,8 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (searchMode === "paper_aware") return;
+
     const t = setTimeout(() => {
       setQueryPlanPreview(null);
       setClarifyingAnswers({});
@@ -307,7 +309,7 @@ export default function App() {
       setEnabledVariantIndices([]);
     }, 700);
     return () => clearTimeout(t);
-  }, [query]);
+  }, [query, searchMode]);
 
   useEffect(() => {
     setQueryPlanPreview(null);
@@ -317,8 +319,20 @@ export default function App() {
     setClarifyingSnapshotAtPlan({});
     setEnabledVariantIndices([]);
     setSelectedSearchRun(null);
+  }, [searchMode, selectedTopicId, paperContextId]);
+
+  useEffect(() => {
+    setPaperContextId(null);
+    setUploadedPaperName("");
     setUploadedPaperProfile(null);
-  }, [searchMode, selectedTopicId, paperContextId, relationTypesSig]);
+  }, [selectedTopicId]);
+
+  useEffect(() => {
+    if (!queryPlanPreview) return;
+    if (isLoading || previewPlanLoading) return;
+    setQueryPlanStale(true);
+    setQueryPlanApproved(false);
+  }, [relationTypesSig]); // eslint-disable-line react-hooks/exhaustive-deps -- intentionally only relationTypesSig
 
   useEffect(() => {
     if (!queryPlanPreview) return;

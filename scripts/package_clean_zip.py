@@ -17,6 +17,7 @@ DEFAULT_EXCLUDE_DIRS = {
     "dist",
     "build",
     ".ai-log",
+    ".vite",
 }
 
 DEFAULT_EXCLUDE_SUFFIXES = (
@@ -27,7 +28,15 @@ DEFAULT_EXCLUDE_SUFFIXES = (
     ".sqlite3",
 )
 
-DEFAULT_EXCLUDE_FILES = {".env", ".env.local", ".env.production"}
+DEFAULT_EXCLUDE_FILES = {
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".DS_Store",
+    "firebase-sa-key.json",
+    "server.log",
+    "research_rag.db",
+}
 
 
 def should_skip(rel: str, name: str, is_dir: bool) -> bool:
