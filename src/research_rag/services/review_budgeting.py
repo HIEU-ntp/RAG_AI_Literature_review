@@ -57,18 +57,23 @@ def normalize_review_budget(
     )
     resolved_chunk_k = max(1, min(int(resolved_chunk_k), settings.review_hard_chunk_k_per_paper))
 
+    full_threshold = float(
+        _budget_get(request_budget, "full_extraction_threshold")
+        or settings.review_full_extraction_threshold
+    )
+    short_threshold = float(
+        _budget_get(request_budget, "short_extraction_threshold")
+        or settings.review_short_extraction_threshold
+    )
+    if full_threshold < short_threshold:
+        full_threshold, short_threshold = short_threshold, full_threshold
+
     return NormalizedReviewBudget(
         max_papers=resolved_max_papers,
         max_sections=resolved_max_sections,
         chunk_k_per_paper=resolved_chunk_k,
-        full_extraction_threshold=float(
-            _budget_get(request_budget, "full_extraction_threshold")
-            or settings.review_full_extraction_threshold
-        ),
-        short_extraction_threshold=float(
-            _budget_get(request_budget, "short_extraction_threshold")
-            or settings.review_short_extraction_threshold
-        ),
+        full_extraction_threshold=full_threshold,
+        short_extraction_threshold=short_threshold,
         enable_cache=bool(
             _budget_get(request_budget, "enable_cache", settings.review_enable_evidence_cache)
         ),
