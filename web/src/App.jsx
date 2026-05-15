@@ -242,6 +242,7 @@ export default function App() {
   const [searchMode, setSearchMode] = useState("simple_live");
   const [paperContextId, setPaperContextId] = useState(null);
   const [uploadedPaperName, setUploadedPaperName] = useState("");
+  const [uploadedPaperProfile, setUploadedPaperProfile] = useState(null);
   const [relationTypes, setRelationTypes] = useState([
     "same_problem",
     "same_method",
@@ -316,6 +317,7 @@ export default function App() {
     setClarifyingSnapshotAtPlan({});
     setEnabledVariantIndices([]);
     setSelectedSearchRun(null);
+    setUploadedPaperProfile(null);
   }, [searchMode, selectedTopicId, paperContextId, relationTypesSig]);
 
   useEffect(() => {
@@ -1089,19 +1091,34 @@ export default function App() {
     setEditingTopicDescription("");
   }
 
+  function clearQueryPlanState() {
+    setQueryPlanPreview(null);
+    setEnabledVariantIndices([]);
+    setClarifyingAnswers({});
+    setClarifyingSnapshotAtPlan({});
+    setQueryPlanApproved(false);
+    setQueryPlanStale(false);
+  }
+
   async function handlePaperUpload(e) {
     const file = e.target.files?.[0];
     if (!file || !token || !selectedTopicId) return;
+
     setIsLoading(true);
-    setLoadingMessage("Uploading PDF...");
+    setLoadingMessage("Uploading PDF and building paper-aware query plan...");
+    setError("");
+    clearQueryPlanState();
+
     try {
       const form = new FormData();
       form.append("file", file);
+
       const resp = await fetch(`${API_BASE}/paper-context/upload?topic_id=${selectedTopicId}`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: form,
       });
+
       const text = await resp.text();
       let data = null;
       if (text) {
@@ -1111,12 +1128,50 @@ export default function App() {
           data = null;
         }
       }
-      if (!resp.ok) throw new Error(data?.detail || text || `HTTP ${resp.status}`);
-      setPaperContextId(data.id);
+
+      if (!resp.ok) {
+        throw new Error(data?.detail || text || `HTTP ${resp.status}`);
+      }
+
+      const newPaperContextId = data.id;
+
+      setPaperContextId(newPaperContextId);
       setUploadedPaperName(data.filename || file.name);
-      setNotice("PDF uploaded. You can run paper-aware search.");
+      setUploadedPaperProfile(data.paper_profile || null);
+      setSearchMode("paper_aware");
+
+      clearQueryPlanState();
+      setQuery("");
+
+      setLoadingMessage("Generating query plan from uploaded paper...");
+
+      const planData = await api("/query-plan", "POST", token, {
+        topic_id: selectedTopicId,
+        original_query: null,
+        search_mode: "paper_aware",
+        paper_context_id: newPaperContextId,
+        relation_types: relationTypes,
+        clarifying_answers: {},
+        max_query_variants: 8,
+      });
+
+      const plan = planData.plan || null;
+      setQueryPlanPreview(plan);
+
+      if (plan) {
+        setEnabledVariantIndices(initVariantIndicesFromPlan(plan));
+        setClarifyingSnapshotAtPlan({});
+        setQueryPlanApproved(false);
+        setQueryPlanStale(false);
+      }
+
+      setNotice(
+        "PDF uploaded and query plan generated from the paper. Review and approve the plan before searching."
+      );
     } catch (err) {
       setError(err.message || "Upload failed");
+      clearQueryPlanState();
+      setUploadedPaperProfile(null);
     } finally {
       setIsLoading(false);
       setLoadingMessage("");
@@ -1129,7 +1184,7 @@ export default function App() {
       searchMode === "simple_live" ? "llm_text" : searchMode === "live" ? "simple_live" : searchMode;
     return {
       topic_id: selectedTopicId,
-      original_query: searchMode === "paper_aware" ? (query.trim() || null) : query.trim(),
+      original_query: searchMode === "paper_aware" ? null : query.trim(),
       search_mode: mode,
       paper_context_id:
         searchMode === "paper_aware" || (searchMode === "hybrid" && paperContextId)
@@ -1279,7 +1334,7 @@ export default function App() {
 
       const data = await api("/search", "POST", token, {
         topic_id: selectedTopicId,
-        query: searchMode === "paper_aware" ? (query.trim() || null) : query.trim(),
+        query: searchMode === "paper_aware" ? null : query.trim(),
         top_k: Number(topK),
         search_mode: searchMode === "live" ? "simple_live" : searchMode,
         use_query_planning: usePlanning,
@@ -1318,10 +1373,17 @@ export default function App() {
 
   async function previewQueryPlan() {
     if (!token || !selectedTopicId) return;
+
     if (searchMode === "paper_aware" && !paperContextId) {
       setError("Upload a PDF first to preview a paper-aware query plan.");
       return;
     }
+
+    if (searchMode !== "paper_aware" && !query.trim()) {
+      setError("Enter a search query to preview a query plan.");
+      return;
+    }
+
     setPreviewPlanLoading(true);
     setError("");
     try {
@@ -1780,6 +1842,8 @@ export default function App() {
                         onClick={() => {
                           setPaperContextId(null);
                           setUploadedPaperName("");
+                          setUploadedPaperProfile(null);
+                          clearQueryPlanState();
                         }}
                       >
                         Clear PDF
@@ -1829,6 +1893,27 @@ export default function App() {
                     </div>
                   )}
 
+                  {searchMode === "paper_aware" && uploadedPaperProfile && (
+                    <div
+                      className="card"
+                      style={{
+                        marginTop: "0.75rem",
+                        padding: "0.75rem 1rem",
+                        background: "#fafcfc",
+                        border: "1px solid #dce3e3",
+                        borderRadius: "8px",
+                        fontSize: "13px",
+                      }}
+                    >
+                      <strong style={{ color: "#183f3e" }}>Extracted paper profile</strong>
+                      <div className="muted">Title: {uploadedPaperProfile.title || "Unknown"}</div>
+                      <div className="muted">Problem: {uploadedPaperProfile.problem || "N/A"}</div>
+                      <div className="muted">Task: {uploadedPaperProfile.task || "N/A"}</div>
+                      <div className="muted">Methods: {(uploadedPaperProfile.methods || []).join(", ") || "N/A"}</div>
+                      <div className="muted">Datasets: {(uploadedPaperProfile.datasets || []).join(", ") || "N/A"}</div>
+                    </div>
+                  )}
+
                   {lastSearchMeta?.warnings?.length > 0 && (
                     <div className="alert alert-error" style={{ marginBottom: "1rem" }}>
                       {lastSearchMeta.warnings.join(" ")}
@@ -1836,17 +1921,37 @@ export default function App() {
                   )}
 
                   <div className="search-bar">
-                    <input className="field" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { runSearch(); } }} placeholder="Describe the research question (AI will extract keywords automatically)" style={{ flex: 1, minWidth: "200px" }} />
+                    {searchMode !== "paper_aware" ? (
+                      <input
+                        className="field"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            runSearch();
+                          }
+                        }}
+                        placeholder="Describe the research question"
+                        style={{ flex: 1, minWidth: "200px" }}
+                      />
+                    ) : (
+                      <div className="muted" style={{ flex: 1, minWidth: "260px", fontSize: "13px", color: "#607473" }}>
+                        Search queries will be generated from the uploaded PDF. Upload a paper, review the generated plan,
+                        then approve it before searching.
+                      </div>
+                    )}
                     <input className="field field-small" type="number" min="5" max="30" value={topK} onChange={(e) => setTopK(e.target.value)} style={{ width: "60px" }} />
-                    <button
-                      type="button"
-                      className="button"
-                      onClick={extractKeywordsFromQuery}
-                      disabled={isExtractingKeywords || !query.trim()}
-                      style={{ background: "#f5f5f5", color: "#333", border: "1px solid #ddd" }}
-                    >
-                      {isExtractingKeywords ? "⏳ Extracting…" : "🔑 Extract"}
-                    </button>
+                    {searchMode !== "paper_aware" && (
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={extractKeywordsFromQuery}
+                        disabled={isExtractingKeywords || !query.trim()}
+                        style={{ background: "#f5f5f5", color: "#333", border: "1px solid #ddd" }}
+                      >
+                        {isExtractingKeywords ? "⏳ Extracting…" : "🔑 Extract"}
+                      </button>
+                    )}
                     {["llm_text", "paper_aware", "hybrid"].includes(searchMode) && (
                       <button
                         type="button"
