@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from ..models import ReviewEvidence, ReviewRun
+from .review_planning import build_review_plan
 from .review_utils import safe_json_dumps, safe_json_loads
 
 
@@ -129,3 +130,45 @@ def get_effective_plan(review_run: ReviewRun) -> dict:
 
     draft_plan = safe_json_loads(getattr(review_run, "plan_json", None), {})
     return draft_plan if isinstance(draft_plan, dict) else {}
+
+
+def refresh_plan_after_expansion(
+    db: Session,
+    *,
+    review_run: ReviewRun,
+    max_sections: int = 5,
+    replace_existing_plan: bool = True,
+) -> dict:
+    max_sections = max(1, min(max_sections, 6))
+
+    topic = review_run.topic
+    if not topic:
+        raise ValueError("Topic not found for review run")
+
+    evidence_items = (
+        db.query(ReviewEvidence)
+        .filter(ReviewEvidence.review_run_id == review_run.id)
+        .order_by(ReviewEvidence.id.asc())
+        .all()
+    )
+
+    plan = build_review_plan(
+        db,
+        review_run=review_run,
+        topic=topic,
+        evidence_items=evidence_items,
+        max_sections=max_sections,
+    )
+
+    if replace_existing_plan:
+        review_run.plan_json = safe_json_dumps(plan)
+        review_run.approved_plan_json = "{}"
+        review_run.plan_status = "needs_user_review"
+        review_run.status = "planned"
+        review_run.section_count = len(plan.get("sections", []))
+        review_run.evidence_count = len(evidence_items)
+        db.add(review_run)
+        db.commit()
+        db.refresh(review_run)
+
+    return plan
