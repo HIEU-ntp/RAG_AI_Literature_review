@@ -139,6 +139,14 @@ def _validate_review_budget_payload(budget: ReviewBudgetConfig) -> None:
             status_code=400,
             detail=f"chunk_k_per_paper cannot exceed {settings.review_hard_chunk_k_per_paper}",
         )
+    full_t = budget.full_extraction_threshold
+    short_t = budget.short_extraction_threshold
+    if full_t is not None and short_t is not None and float(full_t) < float(short_t):
+        raise HTTPException(
+            status_code=400,
+            detail="full_extraction_threshold must be >= short_extraction_threshold",
+        )
+
 
 _allowed_origins = ["*"]
 _cors_env = os.environ.get("CORS_ORIGINS", "")
