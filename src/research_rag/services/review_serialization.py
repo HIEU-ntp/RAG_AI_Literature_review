@@ -2,8 +2,76 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..models import LLMTrace, ReviewEvidence, ReviewRun, ReviewSectionDraft
+from ..models import (
+    LLMTrace,
+    ReviewEvidence,
+    ReviewExpansionCandidate,
+    ReviewExpansionQuery,
+    ReviewGap,
+    ReviewRun,
+    ReviewSectionDraft,
+)
 from .review_utils import safe_json_loads
+
+
+def serialize_review_gap(gap: ReviewGap) -> dict[str, Any]:
+    sq = safe_json_loads(gap.suggested_queries_json, [])
+    if not isinstance(sq, list):
+        sq = []
+    reids = safe_json_loads(gap.related_evidence_ids_json, [])
+    if not isinstance(reids, list):
+        reids = []
+    reids_int: list[int] = []
+    for x in reids:
+        try:
+            reids_int.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    return {
+        "id": gap.id,
+        "gap_type": gap.gap_type,
+        "section_title": gap.section_title or "",
+        "description": gap.description or "",
+        "rationale": gap.rationale or "",
+        "severity": float(gap.severity or 0.0),
+        "suggested_queries": [str(x) for x in sq],
+        "related_evidence_ids": reids_int,
+        "status": gap.status,
+    }
+
+
+def serialize_review_expansion_query(query: ReviewExpansionQuery) -> dict[str, Any]:
+    return {
+        "id": query.id,
+        "gap_id": query.gap_id,
+        "query_text": query.query_text or "",
+        "rationale": query.rationale or "",
+        "priority": int(query.priority or 1),
+        "provider": query.provider or "multi",
+        "status": query.status,
+        "candidate_count": int(query.candidate_count or 0),
+        "selected_count": int(query.selected_count or 0),
+    }
+
+
+def serialize_review_expansion_candidate(candidate: ReviewExpansionCandidate) -> dict[str, Any]:
+    return {
+        "id": candidate.id,
+        "expansion_query_id": candidate.expansion_query_id,
+        "provider": candidate.provider or "",
+        "provider_id": candidate.provider_id or "",
+        "title": candidate.title or "",
+        "abstract": candidate.abstract or "",
+        "authors": candidate.authors or "",
+        "year": candidate.year or "",
+        "venue": candidate.venue or "",
+        "url": candidate.url or "",
+        "relevance_score": float(candidate.relevance_score or 0.0),
+        "rationale": candidate.rationale or "",
+        "status": candidate.status,
+        "reading_list_item_id": candidate.reading_list_item_id,
+        "review_evidence_id": candidate.review_evidence_id,
+    }
 
 
 def serialize_review_evidence(ev: ReviewEvidence) -> dict[str, Any]:
