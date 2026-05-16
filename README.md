@@ -1,460 +1,285 @@
-# Research RAG: Production-Ready AI Search System
+# PaperPilot
 
-A production-ready **Retrieval-Augmented Generation** (RAG) system for semantic paper search. Separates expensive offline ingestion from fast online retrieval for optimal performance and cost.
+**Search smarter. Organize topics. Draft better reviews.**
 
-## Key Features
+*Better evidence. Better reviews. Better research.*
 
-✅ **Fast Search** - 600ms latency with caching (98% faster than before)  
-✅ **Cost Optimized** - 50x cheaper (only embedding, no per-query LLM)  
-✅ **Scalable** - Stateless API auto-scales on Cloud Run  
-✅ **Personalized** - Combines semantic + user profile scoring  
-✅ **Production-Ready** - Docker, monitoring, documentation included  
+## Liên kết quan trọng
 
-## Architecture
+| | |
+|---|---|
+| **Live URL** | _(điền sau khi deploy — ví dụ: `https://a20-app-xxx.domain`)_ |
+| **Video Demo** | _(điền link video 3–5 phút — YouTube/Drive)_ |
+| **Link Slides** | _(điền link video 3–5 phút — YouTube/Drive)_ |
 
-```
-┌─────────────────┐
-│   User Search   │
-└────────┬────────┘
-         ↓
-┌──────────────────────────┐
-│  Fast API (Stateless)    │
-│  - Read-only search      │
-│  - 600ms latency         │
-│  - Auto-scales           │
-└──────────┬───────────────┘
-           ↓
-      ┌────┴──────────┬─────────────┐
-      ↓               ↓             ↓
-  ┌─────────┐  ┌────────────┐  ┌─────────┐
-  │  Cache  │  │  Qdrant    │  │Database │
-  │ (15min) │  │ (vectors)  │  │(metadata│
-  └─────────┘  └────────────┘  └─────────┘
-      ↑               ↑             ↑
-      └───────────┬───┘             │
-          WRITES  │                 │
-                  ↓                 ↓
-         ┌──────────────────┐
-         │ Offline Ingestion│ (Weekly)
-         │ - Fetch papers   │
-         │ - Embed + Upsert │
-         │ - Cache summaries│
-         └──────────────────┘
-```
+![PaperPilot — Poster](artifacts/poster.png)
 
-## Quick Start
+---
 
-### Local Development
+## Mô tả
 
-```bash
-# 1. Start all services (API + Qdrant + PostgreSQL)
-docker-compose up -d
+**PaperPilot** là workspace khám phá nghiên cứu thông minh: tìm kiếm bài báo đa chế độ, lập kế hoạch truy vấn nhận biết ngữ cảnh paper (paper-aware), quản lý reading list & evidence, và sinh literature review có căn cứ (evidence-grounded).
 
-# 2. Ingest papers (offline)
-python -m src.research_rag.jobs.ingestion \
-  --queries "machine learning" "deep learning" \
-  --limit 20
+Thay vì một câu hỏi đơn, PaperPilot “dẫn đường” qua lớp học thuật — từ **query plan** (intent, expansion, ranking) đến **evidence map** và pipeline review có thể truy vết (search history, query traces, review planning).
 
-# 3. Test API
-curl http://localhost:8080/health
+Mã nguồn triển khai trong repo **`A20-App-121`** (backend `research_rag`, frontend React).
 
-# See docs/INGESTION_GUIDE.md for full user flow
-```
+---
 
-### Production Deployment
+## Mục tiêu / Vấn đề giải quyết
 
-```bash
-# 1. Build and push Docker image
-docker build -t gcr.io/PROJECT/research-rag:latest .
-docker push gcr.io/PROJECT/research-rag:latest
+| Vấn đề | Cách PaperPilot xử lý |
+|--------|------------------------|
+| Tìm kiếm một dòng bỏ sót method, dataset, baseline, limitation | **Multi-mode search** + **LLM query planning** (nhiều biến thể, câu hỏi làm rõ, approve trước khi chạy) |
+| Khó mở rộng từ một paper đã đọc | **PDF-aware discovery**: upload PDF → PaperProfile → query plan → related work theo problem / method / dataset / limitation |
+| Đọc rời rạc, khó gom evidence | **Reading list & evidence cards** — lưu paper, ghi chú, evidence extraction cho review |
+| Review thiếu minh bạch, khó kiểm chứng | **Traceable workflow** — search run, variant traces, LLM traces, plan approval |
+| Viết literature review chậm, thiếu cấu trúc | **Literature review pipeline** — plan → synthesize → verify → gap detection → expansion → đánh giá |
 
-# 2. Deploy to Google Cloud Run
-gcloud run deploy research-rag \
-  --image gcr.io/PROJECT/research-rag:latest \
-  --memory 2Gi --cpu 2 \
-  --set-env-vars=DATABASE_URL=...,QDRANT_URL=...,OPENAI_API_KEY=...
+---
 
-# 3. Schedule weekly ingestion
-gcloud scheduler jobs create http research-rag-ingest \
-  --schedule="0 2 * * 0" \
-  --http-method=POST \
-  --uri=https://research-rag.run.app/admin/ingest
+## Tính năng chính
 
-# See docs/DEPLOYMENT.md for detailed steps
-```
+_Năm trụ cột trên poster PaperPilot, ánh xạ sang sản phẩm:_
 
-## Project Structure
+### 1. Multi-Mode Search
 
-```
-src/research_rag/
-├── jobs/
-│   ├── __init__.py
-│   └── ingestion.py           # Offline paper fetching, embedding, upserting
-├── services/
-│   ├── retrieval.py           # Fast, read-only search (refactored)
-│   ├── cache.py               # Query embedding + result caching (NEW)
-│   ├── personalization.py     # User profile scoring
-│   ├── citations.py           # BibTeX/APA formatting
-│   └── __init__.py
-├── clients/
-│   ├── openai_client.py       # Embeddings, summarization
-│   ├── qdrant_client.py       # Vector database
-│   └── sources.py             # Semantic Scholar, arXiv, Library APIs
-├── api.py                     # FastAPI endpoints (updated)
-├── schemas.py                 # Request/response models (updated)
-├── models.py                  # Database models
-├── auth.py                    # JWT authentication
-├── db.py                      # Database connection
-├── deps.py                    # Dependency injection
-├── settings.py                # Configuration
-└── __init__.py
+Tìm kiếm linh hoạt theo ngữ cảnh nghiên cứu:
 
-Docker/Deployment:
-├── Dockerfile                 # Multi-stage production build
-├── docker-compose.yml         # Local dev: API + Qdrant + PostgreSQL
-└── .dockerignore
+| Chế độ | Mô tả ngắn |
+|--------|------------|
+| **Simple live** | Retrieval trực tiếp từ Semantic Scholar, arXiv, … — nhanh, không bắt buộc vector DB |
+| **LLM-planned** | Sinh **query plan** (intent, variants, clarifying questions) → user approve → multi-query search |
+| **Paper-aware** | Upload PDF → trích profile → **tự sinh plan** (PDF-only, không bắt buộc nhập query) |
+| **Hybrid** | Kết hợp live APIs và chỉ mục vector **Qdrant** (sau ingestion) |
 
-Documentation:
-├── README.md                  # This file
-├── docs/ARCHITECTURE.md       # System design & diagrams
-├── docs/QUICK_REFERENCE.md    # Commands & examples
-├── docs/DEPLOYMENT.md         # Cloud Run setup guide
-├── docs/INGESTION_GUIDE.md    # How to run ingestion jobs
-├── docs/REFACTORING_SUMMARY.md # Detailed changes made
-└── docs/REFACTORING_CHECKLIST.md # Verification steps
+Điểm nổi bật kỹ thuật: **score breakdown** (embedding, keyword, paper profile, relation, recency), personalization theo topic/user.
+
+### 2. PDF-Aware Discovery
+
+- Upload PDF → trích **PaperProfile** (problem, task, methods, datasets, limitations, key terms, …).
+- Chọn **relation focus**: same problem, same method, same dataset, improve limitation, compare baseline, survey background, recent extensions, contrastive.
+- Query variants sinh từ paper — **không** ép variant `original` giả khi không có câu hỏi người dùng.
+- Hiển thị profile đã trích ngay sau upload.
+
+### 3. Reading List & Evidence Cards
+
+- Quản lý **topic** nghiên cứu và **reading list** theo topic.
+- Annotation, keyword cá nhân / loại trừ khi search.
+- **Literature Review v2**: evidence extraction theo paper (evidence cards), chunk retrieval, metadata fallback.
+
+### 4. Traceable Workflow
+
+- **Search history**: query, mode, kết quả, latency, warnings.
+- **Query variant traces** & **LLM traces** cho từng lần search / review.
+- **Query plan** lưu log: variants, clarifying answers, relation types — minh bạch “AI đã search thế nào”.
+
+### 5. Literature Review Pipeline
+
+Quy trình evidence-first, có bước phê duyệt:
+
+```text
+Prepare plan → Approve plan → Generate review
+     ↓
+Gap detection → Expansion search → Refresh plan
+     ↓
+Evaluation (metrics, optional LLM judge) → Human feedback
 ```
 
-## What's New?
+Outline review theo section (background, methods, datasets, findings, gaps & future work) với verification và citations.
 
-### Separated Concerns
-- **Offline Ingestion** - Fetching, embedding, upserting to Qdrant
-- **Online Retrieval** - Fast semantic search with caching
-- **Asynchronous Summaries** - Computed on-demand, cached
+---
 
-### Performance
-| Metric | Before | After |
-|--------|--------|-------|
-| Search Latency | 5-10s | 600ms |
-| Cost per Search | $0.05 | $0.001 |
-| Concurrency | 1-2 | 100+ |
-| Qdrant Operations | Mixed | Read-only |
+## Công nghệ sử dụng
 
-### New Files Created
-- `src/research_rag/jobs/ingestion.py` - Offline paper ingestion
-- `src/research_rag/services/cache.py` - Query & result caching
-- `Dockerfile` - Production-ready container
-- `docker-compose.yml` - Local dev stack
-- Documentation (Architecture, Deployment, Guides)
+| Lớp | Công nghệ |
+|-----|-----------|
+| Frontend | React 18, Vite, React Router, Firebase Auth |
+| Backend | Python 3.11+, FastAPI, Uvicorn, SQLAlchemy, Pydantic |
+| Cơ sở dữ liệu | SQLite (local) / PostgreSQL (Docker, production) |
+| Vector DB | Qdrant |
+| LLM / Embedding | OpenAI API (`gpt-4o-mini`, `text-embedding-3-small`) |
+| Nguồn paper | Semantic Scholar, arXiv, library catalog seed |
+| Auth | Firebase Admin + JWT |
+| Deploy (tham khảo) | Docker, Google Cloud Run, Firebase Hosting |
+| Test | pytest, FastAPI TestClient |
 
-### Files Modified
-- `src/research_rag/services/retrieval.py` - Now read-only, uses cache
-- `src/research_rag/api.py` - Search endpoint uses user_id for caching, save endpoint computes summaries
-- `src/research_rag/schemas.py` - Optional relevance_summary in PaperResult
+---
 
-## API Endpoints
+## Kiến trúc hệ thống
 
-### Search (Fast, Cached)
-```bash
-POST /search
-{
-  "topic_id": 1,
-  "query": "machine learning",
-  "top_k": 10
-}
-→ Returns 10 papers with relevance scores in ~600ms
+**User → Frontend (PaperPilot UI) → Backend API → Database + Qdrant + LLM + External scholarly APIs**
+
+![Kiến trúc PaperPilot](artifacts/architecture.png)
+
+```text
+User
+  → Frontend (React / Vite, Firebase Auth)
+  → Backend API (FastAPI — research_rag)
+       ├→ Database (users, topics, reading list, search/review runs)
+       ├→ Qdrant (hybrid / indexed retrieval)
+       ├→ OpenAI (query plan, paper profile, review, embeddings)
+       └→ External sources (Semantic Scholar, arXiv, …)
 ```
 
-### Save to Reading List (On-demand LLM)
-```bash
-POST /reading-list/save
-{
-  "topic_id": 1,
-  "provider": "semantic_scholar",
-  "provider_id": "123",
-  "title": "...",
-  "abstract": "...",
-  ...
-}
-→ Generates summary if needed, returns in ~2-3s
+---
+
+## Cài đặt
+
+### Yêu cầu
+
+- **Python** 3.11+
+- **Node.js** 18+ và **npm**
+- **OpenAI API key** (query planning, PDF-aware, literature review)
+- **Firebase project** (đăng nhập web)
+- _(Tùy chọn)_ **Docker** — Qdrant + PostgreSQL + API
+
+### 1. Clone và môi trường Python
+
+```powershell
+cd d:\VinUni\Project\A20-App-121
+
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
 ```
 
-## Configuration
+### 2. Cấu hình backend
 
-### Environment Variables
+```powershell
+copy .env.example .env
+```
 
-```bash
-# Database
-DATABASE_URL=postgresql://user:pass@host/db
+Tối thiểu trong `.env`:
 
-# Qdrant Vector DB
-QDRANT_URL=http://localhost:6333
-QDRANT_API_KEY=optional-api-key
-
-# OpenAI (required)
+```env
 OPENAI_API_KEY=sk-...
-OPENAI_EMBEDDING_MODEL=text-embedding-3-small
-OPENAI_CHAT_MODEL=gpt-4o-mini
-
-# API Keys (optional)
-SEMANTIC_SCHOLAR_API_KEY=...
+APP_SECRET=your-secret-at-least-32-characters
+DATABASE_URL=sqlite:///./research_rag.db
+QDRANT_URL=http://localhost:6333
 ```
 
-See `.env.example` for all options.
+### 3. Cấu hình frontend
 
-## Running Locally
-
-### Prerequisites
-- Docker & Docker Compose
-- Python 3.11+
-- OpenAI API key
-
-### Start Development Stack
-```bash
-docker-compose up -d
+```powershell
+copy web\.env.local.example web\.env.local
 ```
 
-This starts:
-- **API** on http://localhost:8080
-- **Qdrant** on http://localhost:6333
-- **PostgreSQL** on localhost:5432
+Trong `web/.env.local`:
 
-### Ingest Papers
-```bash
-# Basic ingestion
-python -m src.research_rag.jobs.ingestion
-
-# With custom queries
-python -m src.research_rag.jobs.ingestion \
-  --queries "transformers" "language models" \
-  --limit 50 \
-  --precompute-summaries
-
-# See docs/INGESTION_GUIDE.md for full documentation
+```env
+VITE_API_BASE=http://localhost:8080
+VITE_FIREBASE_API_KEY=...
+VITE_FIREBASE_AUTH_DOMAIN=...
+VITE_FIREBASE_PROJECT_ID=...
 ```
 
-### Test API
-```bash
-# Health check
-curl http://localhost:8080/health
+### 4. _(Tùy chọn)_ Docker
 
-# Create account and search
-# (See docs/INGESTION_GUIDE.md for full flow)
+```powershell
+docker compose up -d
 ```
 
-## Production Deployment
+---
 
-See **docs/DEPLOYMENT.md** for:
-- Google Cloud Run setup
-- Cloud SQL database configuration
-- Qdrant (managed or self-hosted)
-- Cloud Scheduler for ingestion jobs
-- Monitoring and alerts
-- Cost optimization
+## Chạy dự án
 
-Quick summary:
-```bash
-docker build -t gcr.io/PROJECT/research-rag:latest .
-docker push gcr.io/PROJECT/research-rag:latest
+**Terminal 1 — API (port 8080):**
 
-gcloud run deploy research-rag \
-  --image gcr.io/PROJECT/research-rag:latest \
-  --memory 2Gi --cpu 2 \
-  --set-env-vars=DATABASE_URL=...,QDRANT_URL=...,OPENAI_API_KEY=...
+```powershell
+cd d:\VinUni\Project\A20-App-121
+.\.venv\Scripts\Activate.ps1
+python run_server.py
 ```
 
-## Documentation
+**Terminal 2 — Web (port 5173):**
 
-- **docs/ARCHITECTURE.md** - System design, data flow, scalability (START HERE)
-- **docs/QUICK_REFERENCE.md** - Commands, examples, troubleshooting
-- **docs/DEPLOYMENT.md** - Cloud Run, Cloud SQL, monitoring
-- **docs/INGESTION_GUIDE.md** - Local & cloud ingestion jobs
-- **docs/REFACTORING_SUMMARY.md** - Detailed changes & migration
-- **docs/REFACTORING_CHECKLIST.md** - Verification steps
-
-## Key Concepts
-
-### Ingestion (Offline)
-Run weekly or as needed. Fetches papers from multiple sources, generates embeddings, upserts to Qdrant.
-
-```bash
-python -m src.research_rag.jobs.ingestion --queries "AI" "ML" --limit 100
-```
-
-### Search (Online, Fast)
-User searches → query embedded (cached) → Qdrant search (~50ms) → personalize → cache results → return (~600ms)
-
-### Caching
-- Query embeddings: 1 hour TTL
-- Search results: 15 minutes TTL, per-user
-- Dramatically reduces API costs and latency
-
-### Personalization
-Combines semantic relevance + user profile to rank results. User profile learns from search history & saved papers.
-
-## Monitoring
-
-Check logs and metrics:
-```bash
-# Cloud Run logs
-gcloud run logs read research-rag
-
-# Qdrant health
-curl http://localhost:6333/health
-
-# Database status
-psql -d research_rag_db -c "SELECT COUNT(*) FROM papers;"
-```
-
-## Troubleshooting
-
-**Q: Search is slow**  
-A: Check cache hit rate. First search in 15min window will be slower (~600ms). Verify Qdrant is running.
-
-**Q: High API costs**  
-A: Ensure summaries are only computed on save (not during search). Use caching - second search should be ~50ms.
-
-**Q: Qdrant connection error**  
-A: Verify `QDRANT_URL` environment variable. Run `docker-compose up -d` locally.
-
-See **docs/QUICK_REFERENCE.md** for more troubleshooting.
-
-## Performance Tips
-
-1. **Cache Embeddings** - Query embeddings cached for 1 hour
-2. **Cache Results** - Search results cached per-user for 15 minutes
-3. **Batch Ingestion** - Run ingestion weekly with multiple queries
-4. **Lazy Summaries** - Only generate summaries on save, not on search
-5. **Personalization** - Use cached user profiles for scoring
-
-## Cost Breakdown
-
-| Operation | Cost | Frequency |
-|-----------|------|-----------|
-| Embedding (ingestion) | $0.0001 per 100k tokens | Weekly |
-| Search (embedding cached) | $0.0001 per 1M tokens | Per search |
-| LLM Summary (on save) | $0.0005 | Per saved paper |
-| **Total per search** | **~$0.001** | User search |
-
-Before refactoring: **~$0.05 per search** (5-10x more expensive)
-
-## Contributing
-
-1. Follow Python best practices
-2. Add tests for new features
-3. Update documentation
-4. Follow git commit conventions
-
-## License
-
-[Your License Here]
-
-## Questions?
-
-- **Architecture?** → Read docs/ARCHITECTURE.md
-- **Deployment?** → Read docs/DEPLOYMENT.md
-- **Ingestion?** → Read docs/INGESTION_GUIDE.md
-- **Quick help?** → Read docs/QUICK_REFERENCE.md
-
-python -m src.agent
-```
-
-## Research Topic Recommendation Website (RAG)
-
-This repository now also includes a full multi-user web system for research topic recommendation with RAG:
-
-- Semantic search from natural-language problem descriptions
-- Retrieval from school library catalog API + Semantic Scholar + arXiv
-- Relevance summaries for each candidate paper
-- Per-user research topics and search history
-- Reading list manager with save, annotations, and citation export
-
-### Stack
-
-- Backend API: FastAPI
-- Frontend: React.js (Vite)
-- Vector DB: Qdrant
-- Relational DB: PostgreSQL (or local SQLite for quick start)
-- Embeddings + relevance summaries: OpenAI API
-
-### Environment
-
-Copy `.env.example` to `.env` and update values.
-
-Important variables:
-
-- `OPENAI_API_KEY`
-- `DATABASE_URL`
-- `QDRANT_URL`
-- `SEMANTIC_SCHOLAR_API_KEY` (optional)
-- `LIBRARY_CATALOG_API_URL` (optional)
-
-### Run backend
-
-```bash
-uvicorn research_rag.api:app --app-dir src --reload --port 8000
-```
-
-### Run frontend
-
-In another terminal:
-
-```bash
-cd web
+```powershell
+cd d:\VinUni\Project\A20-App-121\web
 npm install
 npm run dev
 ```
 
-Open React app in browser at `http://localhost:5173`, create an account, then create topics and run semantic search.
+**Kiểm tra:**
 
-Optional: set custom API URL for frontend
-
-```bash
-cd web
-echo "VITE_API_BASE=http://localhost:8000" > .env.local
+```powershell
+curl http://localhost:8080/health
 ```
 
-### Deploy on Railway
+| Dịch vụ | URL |
+|---------|-----|
+| PaperPilot (web) | http://localhost:5173 |
+| API | http://localhost:8080 |
+| Swagger | http://localhost:8080/docs |
 
-This repo includes `railway.json` for backend deployment.
+> Đặt `VITE_API_BASE=http://localhost:8080` trong `web/.env.local` (tránh mặc định port 8000).
 
-Backend start command on Railway:
+**Tests:**
 
-```bash
-uvicorn research_rag.api:app --app-dir src --host 0.0.0.0 --port $PORT
+```powershell
+$env:PYTHONPATH = "src"
+pytest tests/ -q
 ```
 
-Set these Railway variables:
+---
 
-- `OPENAI_API_KEY`
-- `DATABASE_URL` (Railway PostgreSQL URL)
-- `APP_SECRET`
-- `QDRANT_URL` and `QDRANT_API_KEY` (if using Qdrant Cloud)
+## Hướng dẫn sử dụng
 
-## Weekly Journal
+### Đăng nhập
 
-Update **[JOURNAL.md](./docs/JOURNAL.md)** at the end of every week to document your product-building journey:
+Mở web app → đăng nhập **Firebase**.
 
-- Features shipped
-- AI tools used and how they helped
-- Hardest problem of the week and how you solved it
-- What you'd do differently
-- Plan for next week
+### Luồng tìm kiếm (Multi-Mode)
 
-> docs/JOURNAL.md **must be updated** before each PR. It is your learning record for the course.
+1. Tạo **topic** (tiêu đề + mô tả).
+2. Chọn chế độ search phù hợp.
+3. Với **LLM-planned / hybrid / paper-aware**: **Preview Plan** → trả lời clarifying questions → **Approve** → **Search**.
+4. Xem kết quả, **score breakdown**, lưu vào reading list.
 
-## Worklog
+### Luồng PDF-Aware (điểm nhấn PaperPilot)
 
-Update **[WORKLOG.md](./docs/WORKLOG.md)** whenever your team makes a technical decision or changes direction:
+1. Chọn **Paper-aware**.
+2. **Upload PDF** → profile + query plan tự sinh (không cần nhập query).
+3. Chỉnh **relation focus**; nếu plan **stale**, bấm **Preview Plan** để tạo lại.
+4. Chọn variants → **Approve** → **Search**.
 
-- **Technical decisions** — why did you choose this approach over alternatives?
-- **Task assignments** — who does what, by when
-- **Brainstorming** — options considered, pros/cons, conclusion
-- **Important bugs** — root cause and fix
+### Luồng Literature Review
 
-See each file for the format and examples.
+1. Bổ sung paper vào reading list.
+2. **Prepare plan** → chỉnh section / evidence → **Approve** → **Generate**.
+3. (Tuỳ chọn) **Detect gaps** → expansion → refresh plan → **Evaluate** / feedback.
 
-## AI Logging
+### API
 
-Prompts and tool calls are **automatically logged** when you use any supported AI tool (Claude Code, Cursor, Codex, Gemini, Copilot). No manual steps needed after running `setup_hooks.sh`.
+- Tài liệu tương tác: `http://localhost:8080/docs`
+- Ví dụ: `POST /search`, `POST /query-plan`, `POST /paper-context/upload`, `POST /literature-review-v2`
 
-See [AGENTS.md](./AGENTS.md) for details.
+---
+
+## Cấu trúc repo
+
+```text
+A20-App-121/                 # Mã nguồn PaperPilot
+├── artifacts/
+│   ├── poster.png           # Branding & overview
+│   └── architecture.png
+├── src/research_rag/        # Backend
+├── web/                     # Frontend PaperPilot UI
+├── tests/
+├── docker-compose.yml
+└── run_server.py
+```
+
+---
+
+## Tài liệu kỹ thuật
+
+- `paper_aware_pdf_only_implementation_guide.md`
+- `paper_aware_pdf_only_remaining_fixes.md`
+- `paper_aware_pdf_only_final_remaining_fixes.md`
+
+---
+
+## Đội ngũ & license
+
+Dự án **PaperPilot** — nhóm môn học **A20-App-121**. _(Cập nhật danh sách thành viên và license khi nộp bài.)_
