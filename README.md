@@ -274,10 +274,6 @@ A20-App-121/                 # Mã nguồn PaperPilot
 
 ## Tài liệu kỹ thuật
 
-- `paper_aware_pdf_only_implementation_guide.md`
-- `paper_aware_pdf_only_remaining_fixes.md`
-- `paper_aware_pdf_only_final_remaining_fixes.md`
-
 ---
 
 ## Đội ngũ & license
