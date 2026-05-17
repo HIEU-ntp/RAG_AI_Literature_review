@@ -371,6 +371,8 @@ export default function App() {
           }
         }
       } catch (e) {
+        setToken("");
+        setMe(null);
         setErrorWithToast(e.message);
       }
     })();
@@ -3203,9 +3205,14 @@ onClick={() => setSelectedTopicId(topic.id)}
                 </div>
               </div>
               <div className="contact-card">
-                <p>Questions about the research workflow or demo?</p>
-                <p>Email: support@research.local</p>
-                <p>GitHub: github.com/research-rag</p>
+                <p><strong>Đỗ Minh Hiếu</strong> - dohieunt1102@gmail.com</p>
+                <p><strong>GitHub:</strong> <a href="https://github.com/HIEU-ntp" target="_blank" rel="noopener noreferrer">github.com/HIEU-ntp</a></p>
+                <br />
+                <p><strong>Đoàn Sĩ Linh</strong></p>
+                <p><strong>GitHub:</strong> <a href="https://github.com/doansilinh" target="_blank" rel="noopener noreferrer">github.com/doansilinh</a></p>
+                <br />
+                <p><strong>Đức Anh</strong></p>
+                <p><strong>GitHub:</strong> <a href="https://github.com/NDAismeee" target="_blank" rel="noopener noreferrer">github.com/NDAismeee</a></p>
               </div>
             </div>
           </section>
